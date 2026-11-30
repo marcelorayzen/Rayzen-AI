@@ -17,6 +17,8 @@
 
 </div>
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/marcelorayzen-rayzen-ai-3aud73?v=6caafcbc7a34c5059d928a0163aa968c&variant=verified)](https://m8ven.ai/mcp/marcelorayzen-rayzen-ai-3aud73?s=readme)
+
 > **English:** Rayzen AI is a personal AI platform by Marcelo Rayzen: project memory, governed
 > context, and assisted execution on the desktop and on a home server. This repository is a public
 > mirror of the source code, licensed under Apache-2.0. Production infrastructure and operational
