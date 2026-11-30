@@ -162,6 +162,38 @@ describe('ContextEngineService — frescor do ProjectState', () => {
  * cobre o workflow engine, e um deploy por `git push` nunca passa por lá — ali o texto é o
  * único portador da norma.
  */
+/**
+ * A1.1 — critério feito não aparece como pendente. Em 24/11 os marcos ficaram com cenários já
+ * feitos; a meta do pacote lista só o que falta e conta o que já foi.
+ */
+describe('ContextEngineService — active_goal lista o que falta', () => {
+  function build(successCriteria: unknown[]) {
+    const v1Bridge = { getProjectGoal: jest.fn().mockResolvedValue({ title: 'Marco X', successCriteria }) }
+    return new ContextEngineService(v1Bridge as never, {} as never, {} as never, {} as never, {} as never)
+  }
+
+  it('pendentes listados, feitos só contados', async () => {
+    const service = build([
+      { id: 'x1', text: 'Pedido pelo celular', done: false },
+      { id: 'x2', text: 'Cartão mostra etapa', done: true },
+      { id: 'x3', text: 'Sessão retoma', done: false },
+    ])
+    const texto = (await service.build({ projectId: 'p1', include: ['active_goal'] })).sections.active_goal ?? ''
+    expect(texto.split('\n')[0]).toBe('Goal: Marco X')
+    expect(texto).toContain('- [ ] Pedido pelo celular')
+    expect(texto).toContain('- [ ] Sessão retoma')
+    expect(texto).not.toContain('Cartão mostra etapa')
+    expect(texto).toContain('1 de 3 critérios já feitos')
+  })
+
+  it('tudo feito: diz que não falta nada, em vez de lista vazia', async () => {
+    const service = build([{ text: 'Único', done: true }])
+    const texto = (await service.build({ projectId: 'p1', include: ['active_goal'] })).sections.active_goal ?? ''
+    expect(texto).toContain('todos os 1 critérios feitos')
+    expect(texto).not.toContain('Único')
+  })
+})
+
 describe('ContextEngineService — policy_constraints só carrega o que o leitor pode aplicar', () => {
   function build(rules: Array<{ name: string; action: string; description: string; enabled: boolean; projectId: string | null }>) {
     const policy = { listRules: jest.fn().mockResolvedValue(rules) }

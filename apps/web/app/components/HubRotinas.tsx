@@ -24,6 +24,8 @@ export type Rotina = {
   criadaPor: string
   aprovadaPor: string | null
   ultimoDisparoEm: string | null
+  /** A1.6 — preenchido quando a rotina pausou sozinha; nulo na pausa à mão. */
+  pausaMotivo?: string | null
   createdAt: string
   execucoes: Execucao[]
 }
@@ -67,6 +69,9 @@ export function CartaoDeRotina({ rotina, ocupado, onAcao }: {
         {rotina.aprovadaPor ? ` · aprovada por ${rotina.aprovadaPor}` : ''}
         {rotina.ultimoDisparoEm ? ` · último disparo ${new Date(rotina.ultimoDisparoEm).toLocaleString('pt-BR')}` : ''}
       </p>
+      {rotina.status === 'pausada' && rotina.pausaMotivo && (
+        <p className="mt-1 text-[11px] text-amber-400">⏸️ {rotina.pausaMotivo} — veja o histórico antes de retomar.</p>
+      )}
 
       {/* Aprova-se o que se vê: o modelo inteiro do envelope que cada disparo vai criar. */}
       <div className="mt-2 space-y-1 text-[11px] text-zinc-400">

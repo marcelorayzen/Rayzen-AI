@@ -118,6 +118,8 @@ export function GoalGraphPanel({
   toggleHistory, historyOpen, historyLoading, goalsHistory,
   openCreateGoalForm, openGraph, onClose,
 }: GoalGraphPanelProps) {
+  // A1.9: com plano vigente, ele manda nos critérios da meta — a web só mostra.
+  const planoQueManda = graphStateData?.planSource?.status === 'ativa' ? graphStateData.planSource.source : null
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="fixed inset-0 bg-black/70" onClick={onClose} />
@@ -274,7 +276,23 @@ export function GoalGraphPanel({
                       </div>
                     )}
                     {/* Criteria */}
-                    {graphGoalData.goal.successCriteria.length > 0 && (
+                    {/* A1.9: com plano vigente, o plano manda — os critérios são só leitura e cada um diz a linha a marcar. */}
+                    {planoQueManda && graphGoalData.goal.successCriteria.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        <p className="text-[10px] text-amber-400/80">
+                          Os critérios vêm de <span className="font-mono">{planoQueManda}</span>: marque lá, e a sincronização traz para cá.
+                        </p>
+                        {graphGoalData.goal.successCriteria.map(c => (
+                          <div key={c.id} title={c.done ? `Para reabrir, no plano: - [ ] ${c.id}` : `Para marcar, no plano: - [x] ${c.id}`}
+                            className="flex items-center gap-2 w-full text-left text-xs text-zinc-400">
+                            <span className={c.done ? 'text-emerald-400' : 'text-zinc-600'}>{c.done ? '✓' : '○'}</span>
+                            <span className="font-mono text-[10px] text-zinc-500">{c.id}</span>
+                            <span className={c.done ? 'line-through text-zinc-600' : ''}>{c.text.replace(/◈/g, '◆')}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {!planoQueManda && graphGoalData.goal.successCriteria.length > 0 && (
                       <div className="space-y-1 pt-1">
                         {graphGoalData.goal.successCriteria.map(c => (
                           <button key={c.id} onClick={() => toggleCriteria(graphGoalData.goal!.id, c.id, !c.done)}
@@ -286,6 +304,7 @@ export function GoalGraphPanel({
                       </div>
                     )}
 
+                    {!planoQueManda && (
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button
                         onClick={() => {
@@ -312,6 +331,7 @@ export function GoalGraphPanel({
                         </span>
                       ))}
                     </div>
+                    )}
 
                     <div className="pt-1">
                       <button
@@ -453,8 +473,8 @@ export function GoalGraphPanel({
                         nextBestAction={graphGoalData.gapAnalysis?.nextBestAction}
                         goalProgress={graphGoalData.gapAnalysis?.goalProgress}
                         goalId={graphGoalData.goal.id}
-                        onToggleCriteria={(cid, done) => toggleCriteria(graphGoalData.goal!.id, cid, done)}
-                        onSaveCriteria={(c) => saveCriteria(graphGoalData.goal!.id, c)}
+                        onToggleCriteria={planoQueManda ? undefined : (cid, done) => toggleCriteria(graphGoalData.goal!.id, cid, done)}
+                        onSaveCriteria={planoQueManda ? undefined : (c) => saveCriteria(graphGoalData.goal!.id, c)}
                       />
                     </div>
                   </div>

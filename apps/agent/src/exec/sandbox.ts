@@ -274,7 +274,26 @@ export async function garantirPastaDoProjeto(
  * identidade dos commits — "Rayzen" com o e-mail noreply do dono (decisão do Marcelo, 16/11).
  *
  * Os nomes viajam como argumentos posicionais do `bash -c`, nunca interpolados no script.
+ *
+ * O PRIMEIRO clone também precisa da credencial, passada por `-c` só para aquele comando: a config
+ * do repositório ainda não existe nesse momento. Até 28/11 o helper só era gravado depois do clone,
+ * e ninguém viu porque a pasta do `rayzen-marcenaria` já existia; o `rayzen-site`, primeiro
+ * repositório privado clonado do zero, falhou com `could not read Username for 'https://github.com'`.
+ *
+ * A3.3 (29/11): antes do primeiro clone, `gh api repos/<dono>/<repo>` mede se o token da sandbox
+ * alcança o repositório. Token fine-grained só vê os repositórios escolhidos na criação dele, e o
+ * git, sem acesso, responde com uma frase que não diz isso. Como a prévia roda antes da aprovação,
+ * a frase abaixo aparece no cartão do envelope: o passo do Marcelo chega antes da falha.
  */
+export const SAIDA_SEM_ACESSO_AO_REPO = 42
+
+export function mensagemSemAcessoAoRepo(dono: string, repo: string): string {
+  return `o token da sandbox não alcança ${dono}/${repo} no GitHub: o repositório não existe ou não está `
+    + 'na lista do token. Passo do Marcelo: incluir o repositório no token fine-grained da sandbox '
+    + '(GitHub → Settings → Developer settings → Fine-grained tokens → Repository access) e gravar de novo '
+    + 'com infra/sandbox/gravar-token.ps1 se o token mudar; ou criar o repositório na organização dos projetos.'
+}
+
 export async function prepararCloneNaSandbox(
   executar: Executor,
   dono: string,
@@ -287,7 +306,8 @@ export async function prepararCloneNaSandbox(
   const pasta = pastaDaSessao(sessionId)
   const script = [
     'set -e', 'cd /work',
-    '[ -d "$3/.git" ] || git clone -q "https://github.com/$1/$2.git" "$3"',
+    `[ -d "$3/.git" ] || gh api "repos/$1/$2" --silent >/dev/null 2>&1 || exit ${SAIDA_SEM_ACESSO_AO_REPO}`,
+    '[ -d "$3/.git" ] || git -c credential.helper= -c "credential.helper=!gh auth git-credential" clone -q "https://github.com/$1/$2.git" "$3"',
     'cd "$3"',
     'git config credential.helper "!gh auth git-credential"',
     'git config user.name Rayzen',
@@ -295,6 +315,9 @@ export async function prepararCloneNaSandbox(
     'git fetch -q origin',
   ].join('\n')
   const r = await executar('bash', ['-c', script, '_', dono, repo, pasta], { cwd: '/work', env: {}, timeoutMs: 180_000 })
+  if (!r.timedOut && r.code === SAIDA_SEM_ACESSO_AO_REPO) {
+    return { ok: false, erro: mensagemSemAcessoAoRepo(dono, repo) }
+  }
   if (r.code !== 0 || r.timedOut) {
     return { ok: false, erro: `não consegui clonar ${dono}/${repo} na sandbox: ${(r.timedOut ? 'tempo esgotado' : r.stderr.trim()).slice(-300)}` }
   }

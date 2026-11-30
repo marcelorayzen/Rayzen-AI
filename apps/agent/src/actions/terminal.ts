@@ -83,6 +83,10 @@ async function executar(decisao: Decisao): Promise<RunCommandResult> {
   let output: string
   try {
     try {
+      // Shell de propósito (A4.4, 30/11, apontado pelo índice M8ven): é o comando de terminal que
+      // a pessoa pediu, com a sintaxe do shell. Só chega aqui o que `decidir()` aprovou (whitelist,
+      // BLOCKED_PATTERNS, ALLOW_RULES, workdir e portão de aprovação); o que tem forma de programa
+      // e argumentos vai pelo ramo `capability` acima, sem shell.
       output = execSync(comando, {
         encoding: 'utf-8', cwd, timeout: timeoutMs, env: decisao.envPermitido,
         stdio: ['pipe', 'pipe', 'pipe'],

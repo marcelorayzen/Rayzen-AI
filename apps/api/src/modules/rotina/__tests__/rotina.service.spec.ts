@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, NotFoundExc
 import { PROJETO_GERAL_ID } from '../../../common/escopo-geral.const'
 import { RotinaController } from '../rotina.controller'
 import { RotinaService } from '../rotina.service'
-import { EXECUCOES_GUARDADAS, validarGatilho, validarModelo } from '../rotina.const'
+import { EXECUCOES_GUARDADAS, FALHAS_SEGUIDAS_PARA_PAUSAR, falhasSeguidas, validarGatilho, validarModelo } from '../rotina.const'
 
 const MODELO = {
   titulo: 'Corrigir o CI do PR {{pr.numero}}',
@@ -113,6 +113,64 @@ describe('RotinaService', () => {
       where: { projectId: 'proj-1' },
       include: { execucoes: { orderBy: { disparadaEm: 'desc' }, take: EXECUCOES_GUARDADAS } },
     }))
+  })
+})
+
+/**
+ * A1.6 (padrão do OpenBot) — a rotina que insiste num erro pausa sozinha. Sem isso, uma rotina de
+ * agenda a cada 5 min com o token vencido manda 12 avisos de falha por hora até alguém ver.
+ */
+describe('A1.6 — pausa depois de N falhas seguidas', () => {
+  it('conta só o topo do histórico; proposto quebra, duplicado/limite/proposta aberta não', () => {
+    expect(falhasSeguidas([])).toBe(0)
+    expect(falhasSeguidas(['falhou', 'falhou', 'proposto', 'falhou'])).toBe(2)
+    expect(falhasSeguidas(['falhou', 'ignorado_duplicado', 'limite', 'falhou', 'proposta_aberta', 'falhou'])).toBe(3)
+    expect(falhasSeguidas(['proposto', 'falhou', 'falhou', 'falhou'])).toBe(0)
+  })
+
+  function comHistorico(resultados: string[], rotina: Record<string, unknown> = {}) {
+    const prisma = prismaFalso()
+    prisma.rotina.findUnique.mockResolvedValue({ id: 'rot-1', status: 'ativa', retomadaEm: null, ...rotina })
+    prisma.rotinaExecucao.findMany.mockResolvedValue(resultados.map((resultado) => ({ resultado })))
+    return { prisma, svc: new RotinaService(prisma as never) }
+  }
+
+  it('a terceira falha seguida pausa, com o motivo gravado', async () => {
+    const { prisma, svc } = comHistorico(Array(FALHAS_SEGUIDAS_PARA_PAUSAR).fill('falhou'))
+    expect(await svc.pausarSeFalhouDemais('rot-1')).toMatchObject({ pausada: true, falhas: 3 })
+    const [arg] = prisma.rotina.updateMany.mock.calls[0]
+    expect(arg.where).toEqual({ id: 'rot-1', status: 'ativa' })
+    expect(arg.data).toEqual({ status: 'pausada', pausaMotivo: expect.stringMatching(/3 falhas seguidas/) })
+  })
+
+  it('duas falhas ainda não pausam', async () => {
+    const { prisma, svc } = comHistorico(['falhou', 'falhou', 'proposto'])
+    expect(await svc.pausarSeFalhouDemais('rot-1')).toEqual({ pausada: false, falhas: 2 })
+    expect(prisma.rotina.updateMany).not.toHaveBeenCalled()
+  })
+
+  /** Sem isto, retomar re-pausaria na primeira falha, porque as três antigas continuam no histórico. */
+  it('só conta o que veio depois da última retomada', async () => {
+    const retomadaEm = new Date('2026-11-25T12:00:00Z')
+    const { prisma, svc } = comHistorico(['falhou'], { retomadaEm })
+    await svc.pausarSeFalhouDemais('rot-1')
+    expect(prisma.rotinaExecucao.findMany.mock.calls[0][0].where).toEqual({ rotinaId: 'rot-1', disparadaEm: { gt: retomadaEm } })
+  })
+
+  it('rotina que já não está ativa não é tocada', async () => {
+    const { prisma, svc } = comHistorico(Array(5).fill('falhou'), { status: 'pausada' })
+    expect(await svc.pausarSeFalhouDemais('rot-1')).toEqual({ pausada: false, falhas: 0 })
+    expect(prisma.rotina.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('retomar limpa o motivo e marca de onde a contagem recomeça; pausar à mão não deixa motivo', async () => {
+    const prisma = prismaFalso()
+    const svc = new RotinaService(prisma as never)
+    const agora = new Date('2026-11-25T13:00:00Z')
+    await svc.pausar('rot-1')
+    await svc.retomar('rot-1', agora)
+    expect(prisma.rotina.updateMany.mock.calls[0][0].data).toEqual({ status: 'pausada', pausaMotivo: null })
+    expect(prisma.rotina.updateMany.mock.calls[1][0].data).toEqual({ status: 'ativa', pausaMotivo: null, retomadaEm: agora })
   })
 })
 

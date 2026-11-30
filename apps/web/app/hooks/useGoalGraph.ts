@@ -25,7 +25,19 @@ export interface ProjectState {
   backlog: Array<{ id: string; title: string; priority: 'high' | 'medium' | 'low' }>
   activeFocus: string
   definitionOfDone: string
+  /** A1.0/A1.9: o plano vigente, quando há. Com `status: 'ativa'`, ele manda nos critérios da meta. */
+  planSource?: { source: string; status: 'ativa' | 'concluida' } | null
   updatedAt: string
+}
+
+/**
+ * A1.9: a API recusa (409) mexer em critério de meta que vem do plano e diz a linha a marcar.
+ * A mensagem aparece em vez de o clique sumir na próxima sincronização.
+ */
+async function avisarRecusa(res: Response | null): Promise<void> {
+  if (!res || res.ok) return
+  const corpo = await res.json().catch(() => null) as { message?: string } | null
+  toast.error(corpo?.message ?? `Não foi possível salvar o critério (${res.status}).`)
 }
 
 export interface ProjectGoal {
@@ -265,11 +277,12 @@ export function useGoalGraph(activeProjectId: string | null) {
   }, [activeProjectId, editingGoalId, goalTitle, goalDesc, goalTargetDate, goalCriteria, goalKpis, openGraph, resetGoalForm])
 
   const toggleCriteria = useCallback(async (goalId: string, criteriaId: string, done: boolean) => {
-    await fetch(`${API_URL}/projects/${activeProjectId}/graph/goal/${goalId}/criteria/${criteriaId}`, {
+    const res = await fetch(`${API_URL}/projects/${activeProjectId}/graph/goal/${goalId}/criteria/${criteriaId}`, {
       method: 'PATCH',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ done }),
     }).catch(() => null)
+    await avisarRecusa(res)
     openGraph('goal')
   }, [activeProjectId, openGraph])
 
@@ -314,11 +327,12 @@ export function useGoalGraph(activeProjectId: string | null) {
 
   const saveCriteria = useCallback(async (goalId: string, criteria: SuccessCriteria[]) => {
     if (!activeProjectId) return
-    await fetch(`${API_URL}/projects/${activeProjectId}/graph/goal/${goalId}/criteria`, {
+    const res = await fetch(`${API_URL}/projects/${activeProjectId}/graph/goal/${goalId}/criteria`, {
       method: 'PATCH',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ criteria }),
     }).catch(() => null)
+    await avisarRecusa(res)
     openGraph('goal')
   }, [activeProjectId, openGraph])
 

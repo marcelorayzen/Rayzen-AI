@@ -60,6 +60,7 @@ apps/api/junit/
 
 # Evidências enviadas pelo Agent
 storage/evidence/
+storage/site/
 
 .vercel
 .env*.local
@@ -97,3 +98,6 @@ __pycache__/
 # Material estratégico do Marcelo: fica só na máquina (24/11)
 docs/para-avaliar/*.local.md
 docs/historia/*.local.md
+
+# A3.2: relatórios do portão de qualidade de site (pnpm portao:site)
+portao-site-relatorios/

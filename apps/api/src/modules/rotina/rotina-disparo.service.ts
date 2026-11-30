@@ -53,7 +53,14 @@ export class RotinaDisparoService {
         ...(r.envelopeId ? { envelopeId: r.envelopeId } : {}),
         ...(r.erro ? { erro: r.erro } : {}),
       })
-      await this.avisar(rotina, origem, r, titulo)
+      // A1.6: a falha que completa a sequência pausa a rotina, e o aviso desta falha já diz isso.
+      const pausa = r.resultado === 'falhou'
+        ? await this.rotinas.pausarSeFalhouDemais(rotinaId).catch((err: Error) => {
+          this.logger.warn(`rotina ${rotinaId}: pausa automática não conferiu: ${err.message}`)
+          return null
+        })
+        : null
+      await this.avisar(rotina, origem, r, titulo, pausa?.pausada ? pausa.falhas : undefined)
       return r
     }
 
@@ -145,6 +152,7 @@ export class RotinaDisparoService {
     origem: OrigemDoDisparo,
     r: ResultadoDoDisparo,
     titulo?: string,
+    pausadaApos?: number,
   ): Promise<void> {
     if (r.resultado !== 'proposto' && r.resultado !== 'falhou') return
     // Mesmo filtro dos marcadores: `workflow` é nome escrito por quem fez o YAML e pode ser frase.
@@ -163,7 +171,8 @@ export class RotinaDisparoService {
     const nome = escaparMarkdown(rotina.nome)
     const texto = r.resultado === 'proposto'
       ? `🔁 *Rotina disparou:* ${nome}\nOrigem: ${escaparMarkdown(de)}\n\nEnvelope aguardando sua aprovação: ${escaparMarkdown(titulo ?? '')}`
-      : `⚠️ *Rotina falhou ao disparar:* ${nome}\nOrigem: ${escaparMarkdown(de)}\n\n${escaparMarkdown((r.erro ?? 'motivo desconhecido').slice(0, 300))}`
+      : `⚠️ *Rotina falhou ao disparar:* ${nome}\nOrigem: ${escaparMarkdown(de)}\n\n${escaparMarkdown((r.erro ?? 'motivo desconhecido').slice(0, 300))}` +
+        (pausadaApos ? `\n\n⏸️ *Pausei a rotina* depois de ${pausadaApos} falhas seguidas. Ela só volta quando você retomar no Hub.` : '')
     try {
       await this.canal.enviar(texto + linkDoFio(rotina.projectId))
     } catch (err) {

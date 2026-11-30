@@ -8,7 +8,7 @@ import { KnowledgeRevisionService } from '../core/knowledge-revision.service'
 import { ehDonoDoConhecimento } from '../core/knowledge-owner.const'
 import { conhecimentoVigente, motivoDeNaoVigencia } from '../core/knowledge-validity.const'
 import type { AuthPrincipal } from '../core/auth.guard'
-import { ContextEngineService, ContextSection, WorkMode } from './context-engine.service'
+import { ContextEngineService, ContextSection, WorkMode, secoesDoModo } from './context-engine.service'
 import { IssueContextPackDto, ContextPackScope } from './dto/context-pack.dto'
 
 /**
@@ -36,6 +36,17 @@ const AUTORIZACAO_PADRAO_MIN = 30
  * `snapshot` — reproduzíveis a partir do pacote, nunca a partir da fonte.
  */
 const SELETOR_DE_CONHECIMENTO = 'canonical-scope'
+
+/**
+ * A1.1 — o pacote do Hub leva sempre a fila, em qualquer modo, e antes do resto.
+ *
+ * O Hub pede sem modo, e sem modo entravam só estado, meta e eventos. Em 24/11 o Hermes ofereceu
+ * consertar um bug de 14/11 como se fosse o trabalho atual. A fila (meta com critérios pendentes,
+ * próximos passos do plano vigente, blockers) entra primeiro porque o orçamento corta o que vem
+ * depois: com ela no fim, era justamente a que caía.
+ */
+export const FINALIDADE_DO_HUB = 'hub_turn_context'
+export const SECOES_DA_FILA: ContextSection[] = ['active_goal', 'planning', 'blockers']
 
 export type ItemLifecycle = 'approved' | 'candidate' | 'snapshot' | 'unavailable'
 
@@ -284,6 +295,59 @@ export class ContextPackService {
     const cabe = (texto: string) => chars + texto.length <= limites.maxChars
       && itens.length < limites.maxItems
 
+    // ── Seções voláteis: buscadas primeiro, emitidas em ordem ────────────────
+    // A busca vem antes porque a fila do Hub é emitida antes do conhecimento (A1.1). A emissão
+    // segue a ORDEM PEDIDA: `construido.sections` é preenchido dentro de um `Promise.all`, e
+    // iterá-lo direto saía na ordem em que as buscas terminavam — com o corte por orçamento,
+    // qual seção caía dependia de qual consulta demorou.
+    const doHub = dto.purpose === FINALIDADE_DO_HUB
+    const modo = dto.mode as WorkMode | undefined
+    const pedidas: ContextSection[] | undefined = doHub
+      ? [...new Set([...SECOES_DA_FILA, ...(dto.sections ?? secoesDoModo(modo))])]
+      : dto.sections
+    const secoesFalhas: ContextSection[] = []
+    let volateis: Partial<Record<ContextSection, string>> = {}
+    let ordem: ContextSection[] = []
+    if (dto.scopeType === 'project' && dto.projectId) {
+      try {
+        const construido = await this.context.build({
+          projectId: dto.projectId,
+          mode: modo,
+          query: dto.query,
+          include: pedidas,
+          maxTokens: Math.ceil(limites.maxChars / 4),
+        })
+        secoesFalhas.push(...construido.falhas)
+        volateis = construido.sections
+        const base = pedidas ?? secoesDoModo(modo)
+        ordem = [...base, ...(Object.keys(volateis) as ContextSection[]).filter((s) => !base.includes(s))]
+      } catch (e) {
+        // O pacote não morre porque a V1 tossiu: ele registra que a leitura volátil não
+        // aconteceu. Um pacote só com conhecimento governado ainda é uma leitura válida;
+        // um pacote que finge ter lido o estado do projeto, não.
+        this.logger.warn(`Volatile sections failed for ${dto.projectId}: ${e}`)
+        secoesFalhas.push('project_state')
+      }
+    }
+
+    /** Emite uma seção volátil; `false` quando ela não cabe no orçamento. */
+    const emitirVolatil = (secao: ContextSection): boolean => {
+      const texto = volateis[secao]
+      if (!texto) return true
+      if (!cabe(texto)) return false
+      chars += texto.length
+      blocos.push({ titulo: rotulo(secao), texto })
+      itens.push({
+        position: position++, kind: 'context_section', itemKey: secao, itemRef: null,
+        lifecycle: 'snapshot', version: 1, contentHash: sha256(texto),
+        chars: texto.length, reproducible: false,
+      })
+      return true
+    }
+
+    const fila = doHub ? SECOES_DA_FILA : []
+    for (const secao of fila) emitirVolatil(secao)
+
     // ── Conhecimento canônico ────────────────────────────────────────────────
     // Ordem por `logicalKey` e não por data: o pacote precisa ser o mesmo quando nada
     // mudou, e data de aprovação empata com facilidade num lote aprovado de uma vez.
@@ -340,36 +404,10 @@ export class ContextPackService {
       }
     }
 
-    // ── Seções voláteis ──────────────────────────────────────────────────────
-    const secoesFalhas: ContextSection[] = []
-    if (dto.scopeType === 'project' && dto.projectId) {
-      try {
-        const construido = await this.context.build({
-          projectId: dto.projectId,
-          mode: dto.mode as WorkMode | undefined,
-          query: dto.query,
-          include: dto.sections,
-          maxTokens: Math.ceil(limites.maxChars / 4),
-        })
-        secoesFalhas.push(...construido.falhas)
-        for (const [secao, texto] of Object.entries(construido.sections)) {
-          if (!texto) continue
-          if (!cabe(texto)) break
-          chars += texto.length
-          blocos.push({ titulo: rotulo(secao), texto })
-          itens.push({
-            position: position++, kind: 'context_section', itemKey: secao, itemRef: null,
-            lifecycle: 'snapshot', version: 1, contentHash: sha256(texto),
-            chars: texto.length, reproducible: false,
-          })
-        }
-      } catch (e) {
-        // O pacote não morre porque a V1 tossiu: ele registra que a leitura volátil não
-        // aconteceu. Um pacote só com conhecimento governado ainda é uma leitura válida;
-        // um pacote que finge ter lido o estado do projeto, não.
-        this.logger.warn(`Volatile sections failed for ${dto.projectId}: ${e}`)
-        secoesFalhas.push('project_state')
-      }
+    // ── Demais seções voláteis, na ordem pedida ──────────────────────────────
+    for (const secao of ordem) {
+      if (fila.includes(secao)) continue
+      if (!emitirVolatil(secao)) break
     }
 
     for (const secao of secoesFalhas) {

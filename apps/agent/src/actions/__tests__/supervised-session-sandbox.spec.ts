@@ -1,4 +1,4 @@
-import { NOTA_DE_RETOMADA, supervisedSession } from '../supervised-session'
+import { NOTA_DE_RETOMADA, PRAZO_DA_ASSUNCAO_MS, esperarDevolucao, pollReply, supervisedSession } from '../supervised-session'
 import type { Executor } from '../../exec/publicar-entrega'
 
 /**
@@ -61,6 +61,7 @@ function dependencias(sandbox: Executor, resposta = 'Aprovado, publicar') {
     consultarStatus: jest.fn().mockResolvedValue('active'),
     pararContainer: jest.fn().mockResolvedValue(undefined),
     aguardarResposta: jest.fn().mockResolvedValue(resposta),
+    aguardarDevolucao: jest.fn().mockResolvedValue('livre'),
     verificarTestes: jest.fn().mockResolvedValue({
       status: 'não verificado',
       comando: 'não verificado — o projeto não tem script de teste',
@@ -569,5 +570,109 @@ describe('sessão na sandbox — link do VS Code durante a sessão (G2.9)', () =
     // Antes de qualquer pergunta ou conclusão da sessão.
     const iPrimeiraPergunta = chamadas.findIndex(([rota]) => String(rota).endsWith('/question') || String(rota).endsWith('/complete'))
     expect(iLink).toBeLessThan(iPrimeiraPergunta)
+  })
+})
+
+/**
+ * A1.7 (padrão do OpenBot) — enquanto a pessoa assume pelo VS Code, a sessão não age. Antes,
+ * "Assumir no VS Code" era só um link: a sessão seguia escrevendo na mesma pasta em que a pessoa
+ * estava mexendo.
+ */
+describe('sessão na sandbox — enquanto a pessoa assume, a sessão não age (A1.7)', () => {
+  const PASSO = 'Etapa feita.\n[[RAYZEN:STEP_DONE]]'
+
+  it('pergunta antes de CADA etapa, e a etapa só roda depois da resposta', async () => {
+    const { executar, chamadas } = executorFalso([PASSO, 'Pronto.\n[[RAYZEN:DONE]]'])
+    const deps = dependencias(executar)
+    const ordem: string[] = []
+    deps.aguardarDevolucao.mockImplementation(async () => { ordem.push('espera'); return 'livre' })
+    const executarComOrdem: Executor = async (programa, args, opts) => {
+      if (programa === 'claude') ordem.push('modelo')
+      return executar(programa, args, opts)
+    }
+    await supervisedSession({ sessionId: SESSAO, prompt: 'x', projectId: 'proj-1', publicar: true, aprovacao: 'por_entrega' }, { ...deps, sandbox: executarComOrdem })
+    expect(ordem).toEqual(['espera', 'modelo', 'espera', 'modelo'])
+    expect(chamadas.filter((c) => c.programa === 'claude')).toHaveLength(2)
+  })
+
+  it('Parar durante a espera encerra como parada, sem rodar o modelo', async () => {
+    const { executar, chamadas } = executorFalso()
+    const deps = dependencias(executar)
+    deps.aguardarDevolucao.mockResolvedValue('parada')
+    const r = await supervisedSession({ sessionId: SESSAO, prompt: 'x', projectId: 'proj-1', publicar: true, aprovacao: 'por_entrega' }, deps)
+    expect(r).toMatchObject({ ok: false, status: 'stopped' })
+    expect(deps.postar).toHaveBeenCalledWith(`/agent/session/${SESSAO}/stopped`, {})
+    expect(chamadas.some((c) => c.programa === 'claude')).toBe(false)
+  })
+
+  it('sem devolução no prazo, para sem agir; sem conseguir perguntar, também não age', async () => {
+    for (const comportamento of ['prazo', 'erro'] as const) {
+      const { executar, chamadas } = executorFalso()
+      const deps = dependencias(executar)
+      if (comportamento === 'prazo') deps.aguardarDevolucao.mockResolvedValue('prazo')
+      else deps.aguardarDevolucao.mockRejectedValue(new Error('HTTP 502'))
+      const r = await supervisedSession({ sessionId: SESSAO, prompt: 'x', projectId: 'proj-1', publicar: true, aprovacao: 'por_entrega' }, deps)
+      expect(r).toMatchObject({ ok: false })
+      expect(chamadas.some((c) => c.programa === 'claude')).toBe(false)
+      expect(deps.postar).toHaveBeenCalledWith(`/agent/session/${SESSAO}/error`, expect.anything())
+      expect(deps.publicar).not.toHaveBeenCalled()
+    }
+  })
+})
+
+describe('esperarDevolucao (A1.7)', () => {
+  const rapido = { intervaloMs: 1 }
+
+  it('livre na hora quando ninguém assumiu, sem avisar', async () => {
+    const aoEsperar = jest.fn()
+    expect(await esperarDevolucao('s', async () => ({ status: 'active', assumida: false }), { ...rapido, aoEsperar })).toBe('livre')
+    expect(aoEsperar).not.toHaveBeenCalled()
+  })
+
+  it('espera enquanto assumida, avisa uma vez, e solta quando devolvem', async () => {
+    const consultar = jest.fn()
+      .mockResolvedValueOnce({ status: 'active', assumida: true })
+      .mockResolvedValueOnce({ status: 'active', assumida: true })
+      .mockResolvedValueOnce({ status: 'active', assumida: false })
+    const aoEsperar = jest.fn()
+    expect(await esperarDevolucao('s', consultar, { ...rapido, aoEsperar })).toBe('livre')
+    expect(consultar).toHaveBeenCalledTimes(3)
+    expect(aoEsperar).toHaveBeenCalledTimes(1)
+  })
+
+  it('Parar pedido durante a espera vence a espera', async () => {
+    expect(await esperarDevolucao('s', async () => ({ status: 'stopping', assumida: true }), rapido)).toBe('parada')
+  })
+
+  it('assumida além do prazo vira prazo', async () => {
+    let t = 0
+    const r = await esperarDevolucao('s', async () => { t += 1000; return { status: 'active', assumida: true } }, { ...rapido, prazoMs: 2500, agora: () => t })
+    expect(r).toBe('prazo')
+  })
+})
+
+describe('pollReply — o tempo com a pessoa no controle não é silêncio (A1.7)', () => {
+  it('assumida estende o prazo da resposta; livre, o prazo corre', async () => {
+    let t = 0
+    const agora = () => t
+    // Prazo de 100: sem a assunção venceria na 2.ª volta; assumida em 5 voltas, a resposta chega na 7.ª.
+    const respostas = [
+      ...Array(5).fill({ reply: null, assumida: true }),
+      { reply: null }, { reply: 'Aprovado, continue' },
+    ]
+    const buscar = jest.fn(async () => { t += 60; return respostas.shift() })
+    expect(await pollReply('s', 100, buscar, 1, agora)).toBe('Aprovado, continue')
+
+    let t2 = 0
+    const semAssumir = jest.fn(async () => { t2 += 60; return { reply: null } })
+    expect(await pollReply('s', 100, semAssumir, 1, () => t2)).toBeNull()
+    expect(semAssumir).toHaveBeenCalledTimes(2)
+  })
+
+  it('o teto da assunção também vale para a espera da resposta', async () => {
+    let t = 0
+    const buscar = jest.fn(async () => { t += 60 * 60 * 1000; return { reply: null, assumida: true } })
+    expect(await pollReply('s', 30 * 60 * 1000, buscar, 1, () => t)).toBeNull()
+    expect(buscar.mock.calls.length).toBeLessThanOrEqual(PRAZO_DA_ASSUNCAO_MS / (60 * 60 * 1000) + 2)
   })
 })

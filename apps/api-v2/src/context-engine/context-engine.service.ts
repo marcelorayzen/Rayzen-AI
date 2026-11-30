@@ -85,6 +85,11 @@ const DEFAULT_SECTIONS: ContextSection[] = [
   'project_state', 'active_goal', 'recent_events',
 ]
 
+/** As seções que um modo pede (ou o padrão, sem modo). */
+export function secoesDoModo(mode?: WorkMode): ContextSection[] {
+  return mode ? MODE_SECTIONS[mode] ?? DEFAULT_SECTIONS : DEFAULT_SECTIONS
+}
+
 /**
  * A partir de quantos dias sem mudar de conteúdo o ProjectState se declara no contexto.
  *
@@ -433,17 +438,23 @@ export class ContextEngineService {
       case 'active_goal': {
         const goal = await this.v1Bridge.getProjectGoal(req.projectId)
         if (!goal) return ''
-        const criteria = Array.isArray(goal.successCriteria)
+        // Só o que falta é listado; o feito é contado (A1.1). Critério feito listado ao lado
+        // dos pendentes era copiado como trabalho atual — em 24/11 os marcos ficaram com
+        // cenários já fechados.
+        const todos = Array.isArray(goal.successCriteria)
           ? (goal.successCriteria as Array<Record<string, unknown>>)
-              .map((c) => {
-                const text = nodeLabel(c)
-                const done = Boolean(c.done ?? c.completed ?? c.checked)
-                return text ? `- [${done ? 'x' : ' '}] ${text}` : ''
-              })
-              .filter(Boolean)
-              .join('\n')
-          : ''
-        return `Goal: ${goal.title}${criteria ? `\n${criteria}` : ''}`
+              .map((c) => ({ text: nodeLabel(c), done: Boolean(c.done ?? c.completed ?? c.checked) }))
+              .filter((c) => c.text)
+          : []
+        if (!todos.length) return `Goal: ${goal.title}`
+        const pendentes = todos.filter((c) => !c.done)
+        const feitos = todos.length - pendentes.length
+        if (!pendentes.length) return `Goal: ${goal.title}\n(todos os ${todos.length} critérios feitos)`
+        return [
+          `Goal: ${goal.title}`,
+          ...pendentes.map((c) => `- [ ] ${c.text}`),
+          ...(feitos ? [`(${feitos} de ${todos.length} critérios já feitos)`] : []),
+        ].join('\n')
       }
 
       case 'recent_events': {

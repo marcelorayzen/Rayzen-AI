@@ -1,10 +1,12 @@
 import * as os from 'os'
-import { execSync } from 'child_process'
+import { execFileSync } from 'child_process'
 
 function getDiskInfo() {
   try {
     if (os.platform() === 'win32') {
-      const output = execSync('wmic logicaldisk get size,freespace,caption', { encoding: 'utf-8' })
+      // A4.4 (30/11): sem shell. O comando sempre foi fixo, sem entrada de fora, mas passar pelo
+      // `cmd.exe` não tinha motivo, e o índice M8ven apontou a chamada.
+      const output = execFileSync('wmic', ['logicaldisk', 'get', 'size,freespace,caption'], { encoding: 'utf-8' })
       const lines = output.trim().split('\n').slice(1).filter(Boolean)
       return lines.map((line) => {
         const parts = line.trim().split(/\s+/)

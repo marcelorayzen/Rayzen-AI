@@ -22,7 +22,7 @@
     "smoke:web": "node scripts/smoke-web.mjs",
     "impact:check": "node scripts/check-deploy-impact.mjs",
     "guardian:install-hooks": "node scripts/install-guardian-hooks.mjs",
-    "test": "pnpm --filter \"./apps/**\" run --if-present test",
+    "test": "pnpm --filter \"./packages/**\" run --if-present test && pnpm --filter \"./apps/**\" run --if-present test",
     "scan:exec-paths": "node scripts/scan-exec-paths.mjs"
   },
   "devDependencies": {

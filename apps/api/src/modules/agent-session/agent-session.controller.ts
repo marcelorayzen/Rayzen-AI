@@ -100,6 +100,26 @@ export class AgentSessionController {
     return this.svc.solicitarParada(id)
   }
 
+  /**
+   * A1.7 — assumir e devolver são de pessoa, como o `/stop`: o token do agent não pode tirar o
+   * controle de quem está no VS Code nem se dar o controle de volta.
+   */
+  @Post(':id/assumir')
+  @ApiOperation({ summary: 'Pessoa assume a sessão (VS Code): a próxima etapa espera a devolução' })
+  assumir(@Param('id') id: string, @Req() request: RequestWithPrincipal) {
+    const principal = request.rayzenPrincipal
+    if (!principal || principal.type !== 'human') throw new ForbiddenException()
+    return this.svc.assumir(id, principal.id)
+  }
+
+  @Post(':id/devolver')
+  @ApiOperation({ summary: 'Pessoa devolve a sessão: a etapa seguinte volta a rodar' })
+  devolver(@Param('id') id: string, @Req() request: RequestWithPrincipal) {
+    const principal = request.rayzenPrincipal
+    if (!principal || principal.type !== 'human') throw new ForbiddenException()
+    return this.svc.devolver(id)
+  }
+
   @Post(':id/stopped')
   @ApiOperation({ summary: 'Registrar que o agent interrompeu a sessão' })
   stopped(@Param('id') id: string) {

@@ -35,7 +35,10 @@ function cenario(rotina: Record<string, unknown> = {}) {
     buscar: jest.fn(),
     aprovar: jest.fn(),
   }
-  const rotinas = { registrarExecucao: jest.fn().mockResolvedValue({}) }
+  const rotinas = {
+    registrarExecucao: jest.fn().mockResolvedValue({}),
+    pausarSeFalhouDemais: jest.fn().mockResolvedValue({ pausada: false, falhas: 1 }),
+  }
   const canal = { enviar: jest.fn().mockResolvedValue(undefined) }
   const svc = new RotinaDisparoService(prisma as never, handoffs as never, rotinas as never, canal)
   return { svc, prisma, handoffs, rotinas, canal }
@@ -138,6 +141,29 @@ describe('RotinaDisparoService — aviso pelo canal (G6.5)', () => {
     await svc.disparar('rot-1', { tipo: 'manual' }, AGORA)
     expect(canal.enviar).toHaveBeenCalledTimes(1)
     expect(canal.enviar.mock.calls[0][0]).toMatch(/\*Rotina falhou ao disparar:\* Corrigir CI\nOrigem: testar agora\n\nbanco fora/)
+  })
+
+  /** A1.6 — a falha que pausa avisa uma vez só, e o mesmo aviso diz que pausou e como voltar. */
+  it('a falha que completa a sequência pausa e o aviso diz isso', async () => {
+    const { svc, handoffs, canal, rotinas } = cenario()
+    rotinas.pausarSeFalhouDemais.mockResolvedValueOnce({ pausada: true, falhas: 3, motivo: 'x' })
+    handoffs.criar.mockRejectedValueOnce(new Error('banco fora'))
+    await svc.disparar('rot-1', { tipo: 'manual' }, AGORA)
+    expect(rotinas.pausarSeFalhouDemais).toHaveBeenCalledWith('rot-1')
+    expect(canal.enviar).toHaveBeenCalledTimes(1)
+    expect(canal.enviar.mock.calls[0][0]).toContain('banco fora\n\n⏸️ *Pausei a rotina* depois de 3 falhas seguidas')
+  })
+
+  it('disparo que deu certo não confere a sequência; falha da conferência não muda o resultado', async () => {
+    const ok = cenario()
+    await ok.svc.disparar('rot-1', { tipo: 'manual' }, AGORA)
+    expect(ok.rotinas.pausarSeFalhouDemais).not.toHaveBeenCalled()
+
+    const ruim = cenario()
+    ruim.handoffs.criar.mockRejectedValueOnce(new Error('banco fora'))
+    ruim.rotinas.pausarSeFalhouDemais.mockRejectedValueOnce(new Error('sem banco'))
+    expect(await ruim.svc.disparar('rot-1', { tipo: 'manual' }, AGORA)).toMatchObject({ resultado: 'falhou' })
+    expect(ruim.canal.enviar.mock.calls[0][0]).not.toMatch(/Pausei/)
   })
 
   it('duplicado, limite, proposta aberta e rotina inativa não avisam', async () => {

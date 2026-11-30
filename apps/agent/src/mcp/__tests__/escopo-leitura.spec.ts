@@ -33,7 +33,7 @@ describe('MCP — escopo de leitura', () => {
     expect(todas.length).toBeGreaterThan(15)
   })
 
-  it.each(['rayzen_get_context', 'rayzen_search_memory', 'rayzen_get_state', 'rayzen_list_projects'])(
+  it.each(['rayzen_get_context', 'rayzen_search_memory', 'rayzen_get_state', 'rayzen_list_projects', 'rayzen_portfolio'])(
     '%s está no escopo de leitura',
     (nome) => expect(leitura).toContain(nome),
   )

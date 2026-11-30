@@ -149,13 +149,17 @@ export class ExecutionService {
   }
 
   /** Enfileira e espera o resultado (teto de 30s). Para trabalho longo, use `enqueue()`. */
-  async dispatch(action: string, payload: Record<string, unknown>, idempotencyKey?: string): Promise<unknown> {
+  /**
+   * `prazoMs` (A1.5): o padrão de 30 s é para quem tem uma pessoa esperando. Quem roda em
+   * segundo plano, como a conferência pós-execução do handoff, pode pedir mais.
+   */
+  async dispatch(action: string, payload: Record<string, unknown>, idempotencyKey?: string, prazoMs = POLL_TIMEOUT_MS): Promise<unknown> {
     const id = await this.enqueue(action, payload, undefined, idempotencyKey)
-    return this.waitForResult(id)
+    return this.waitForResult(id, prazoMs)
   }
 
-  async waitForResult(jobId: string): Promise<unknown> {
-    const deadline = Date.now() + POLL_TIMEOUT_MS
+  async waitForResult(jobId: string, prazoMs = POLL_TIMEOUT_MS): Promise<unknown> {
+    const deadline = Date.now() + prazoMs
     while (Date.now() < deadline) {
       await sleep(POLL_INTERVAL_MS)
       const jobs = await this.queue.getJobs(['active', 'waiting', 'completed', 'failed'])

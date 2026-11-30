@@ -237,3 +237,58 @@ describe('ContextPackService — leitura autorizada e reproduzível', () => {
     expect((await service.content(pack.id, dono)).text).toContain('usar redis')
   })
 })
+
+/**
+ * A1.1 — o pacote do Hub leva sempre a fila.
+ *
+ * Em 24/11 o Hermes ofereceu consertar um bug de 14/11 como se fosse o trabalho atual: o Hub
+ * pede o pacote sem modo, e sem modo entravam só estado, meta e eventos — nem próximos passos,
+ * nem blockers. A fila vem do plano vigente (A1.0); o Hub precisa recebê-la em qualquer modo.
+ */
+describe('ContextPackService — o pacote do Hub leva sempre a fila', () => {
+  const doHub: IssueContextPackDto = { ...pedido, purpose: 'hub_turn_context', query: 'o que falta?' }
+  const fila = {
+    active_goal: 'Goal: Marco X\n- [ ] x1 Pedido pelo celular',
+    planning:    'Next steps:\n- A1.1 O pacote do Hub leva sempre a fila',
+    blockers:    'No active blockers.',
+  }
+
+  it('sem modo, pede meta, próximos passos e blockers além do padrão', async () => {
+    const { service, context } = build({ secoes: { project_state: 'Objective: entregar', ...fila } })
+    const pack = await service.issue(doHub, servico)
+
+    const pedidas = context.build.mock.calls[0][0].include as string[]
+    expect(pedidas).toEqual(expect.arrayContaining(['active_goal', 'planning', 'blockers', 'project_state', 'recent_events']))
+    expect(pack.text).toContain('A1.1 O pacote do Hub leva sempre a fila')
+    expect(pack.text).toContain('x1 Pedido pelo celular')
+  })
+
+  it('com modo, soma a fila sem tirar o que o modo já pede', async () => {
+    const { service, context } = build({ secoes: fila })
+    await service.issue({ ...doHub, mode: 'study' }, servico)
+    const pedidas = context.build.mock.calls[0][0].include as string[]
+    expect(pedidas).toEqual(expect.arrayContaining(['memory_relevant', 'knowledge_graph', 'active_goal', 'planning', 'blockers']))
+  })
+
+  it('a fila entra antes do conhecimento: orçamento apertado corta o resto, não a fila', async () => {
+    const longo = 'x'.repeat(600)
+    const { service } = build({ versoes: [versao({ content: longo })], secoes: fila })
+    const pack = await service.issue({ ...doHub, maxChars: 400 }, servico)
+    expect(pack.text).toContain('A1.1 O pacote do Hub leva sempre a fila')
+    expect(pack.text).not.toContain(longo)
+  })
+
+  it('outra finalidade continua como antes — a fila não é empurrada para todo consumidor', async () => {
+    const { service, context } = build()
+    await service.issue(pedido, servico)
+    expect(context.build.mock.calls[0][0].include).toBeUndefined()
+  })
+
+  it('as seções saem na ordem pedida, não na ordem em que as buscas terminam', async () => {
+    // O objeto vem com as chaves fora de ordem, como sai de um Promise.all.
+    const { service } = build({ secoes: { blockers: fila.blockers, project_state: 'Objective: entregar', planning: fila.planning, active_goal: fila.active_goal } })
+    const pack = await service.issue(doHub, servico)
+    const ordem = pack.items.filter((i) => i.kind === 'context_section').map((i) => i.itemKey)
+    expect(ordem.slice(0, 3)).toEqual(['active_goal', 'planning', 'blockers'])
+  })
+})

@@ -498,7 +498,7 @@ describe('HandoffService — pergunta da sessão no fio (S1d)', () => {
     const { service, prisma } = build()
     prisma.projectHandoff.findMany
       .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ id: 'h9', name: 'Sessão X', effects: [{ actionKey: 'jarvis:supervised_session', payload: { sessionId: 's1' } }] }])
+      .mockResolvedValueOnce([{ id: 'h9', name: 'Sessão X', sourceProjectId: 'p1', effects: [{ actionKey: 'jarvis:supervised_session', payload: { sessionId: 's1' } }] }])
     const agentSession = { findMany: jest.fn().mockResolvedValue([{
       id: 's1', status: 'waiting', pendingQuestion: 'Posso publicar o PR?', pendingRequiresApproval: true,
       pendingApprovalOptions: ['Aprovado, continue', 'Rejeitar e corrigir'], updatedAt: new Date(),
@@ -506,7 +506,7 @@ describe('HandoffService — pergunta da sessão no fio (S1d)', () => {
     Object.assign(prisma, { agentSession })
     const r = await service.resumo('p1')
     expect(r.perguntas).toEqual([expect.objectContaining({
-      sessionId: 's1', handoffId: 'h9', pergunta: 'Posso publicar o PR?', exigeAprovacao: true,
+      sessionId: 's1', handoffId: 'h9', projectId: 'p1', pergunta: 'Posso publicar o PR?', exigeAprovacao: true,
       opcoes: ['Aprovado, continue', 'Rejeitar e corrigir'],
     })])
     // Só as sessões dos envelopes deste fio — nunca uma busca global por sessões esperando.
@@ -655,6 +655,8 @@ describe('HandoffService — o que está rodando agora (G2.9)', () => {
       sessao: {
         id: 's7', status: 'active', etapa: '🔧 Edit src/App.tsx', aguardandoResposta: false,
         vscodeUrl: 'vscode://vscode-remote/ssh-remote+rayzen@192.0.2.10/home/rayzen/workspaces/m/sessao-s7',
+        // A1.7: ninguém assumiu — o cartão mostra "Assumir", não "Devolver".
+        assumidaPor: null, assumidaEm: null,
       },
     }])
     // Só os estados em que o executor está com o envelope, e só deste projeto.

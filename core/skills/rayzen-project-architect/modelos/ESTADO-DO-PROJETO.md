@@ -24,6 +24,21 @@ executado com resultado conhecido. **Implantado** exige versão confirmada no am
 
 - TODO(decisão): {{…}}
 
-## Próxima missão
+## Plano
 
-{{objetivo}} — **aceite:** {{critério verificável}}
+O Rayzen espelha este bloco: a meta e os critérios vão para o Goal Graph, e as tarefas abertas
+viram os próximos passos do projeto, na ordem em que estão aqui. Sem o bloco, o Rayzen adivinha a
+fila pelos eventos. Para mudar a fila, edite este arquivo, não o Rayzen. Critério se marca com
+`- [x]`; fechar a meta é trocar `status=ativa` por `status=concluida`.
+
+<!-- rayzen:meta status=ativa -->
+# {{meta do marco atual, numa frase}}
+
+- [ ] c1 {{critério verificável}}
+- [ ] c2 {{critério verificável}}
+<!-- /rayzen:meta -->
+
+Tarefas, em ordem (o id é uma letra e um número, e o título fica todo em negrito):
+
+- [ ] **P1 {{próxima tarefa}}** — aceite: {{critério verificável}}
+- [ ] **P2 {{…}}**

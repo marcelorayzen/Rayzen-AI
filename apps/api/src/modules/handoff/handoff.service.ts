@@ -59,6 +59,17 @@ import { isolamentoDoEfeito } from './isolamento-por-efeito.const'
  * passando pelo broker da Fase 1 (chave de idempotência, lease, fencing). O que o envelope
  * acrescenta é a **ligação durável** entre os dois, e a ordem em que eles acontecem.
  */
+/**
+ * A1.5 — prazo da conferência pós-execução (`reconciliar`).
+ *
+ * Medido em 24/11: a prévia da sessão levou 29,5 s contra o teto de 30 s do `dispatch` — fechou
+ * na varredura seguinte, mas no limite. A conferência roda na varredura em segundo plano
+ * (`HandoffReconciliationService`), sem ninguém esperando, então tem prazo próprio: 4× o que
+ * foi medido. O preflight do `materializar` e a prévia do envio continuam com os 30 s: ali há
+ * uma pessoa esperando a aprovação no Hub.
+ */
+export const PRAZO_DA_CONFERENCIA_MS = 120_000
+
 @Injectable()
 export class HandoffService {
   private readonly logger = new Logger(HandoffService.name)
@@ -239,7 +250,7 @@ export class HandoffService {
     const sessoes = ids.length
       ? await this.prisma.agentSession.findMany({
         where: { id: { in: ids } },
-        select: { id: true, status: true, liveLog: true, pendingQuestion: true, vscodeUrl: true },
+        select: { id: true, status: true, liveLog: true, pendingQuestion: true, vscodeUrl: true, assumidaPor: true, assumidaEm: true },
       })
       : []
     const porId = new Map(sessoes.map((s) => [s.id, s]))
@@ -254,6 +265,9 @@ export class HandoffService {
           etapa: ultimaLinhaDoLog(s?.liveLog ?? null),
           aguardandoResposta: Boolean(s?.pendingQuestion),
           vscodeUrl: s?.vscodeUrl ?? null,
+          // A1.7: quem está com o controle, para o cartão mostrar e trocar o botão por "Devolver".
+          assumidaPor: s?.assumidaPor ?? null,
+          assumidaEm: s?.assumidaEm ?? null,
         } : null,
       }
     })
@@ -314,11 +328,15 @@ export class HandoffService {
       where: { ...escopo, status: { in: ['queued', 'claimed', 'executing'] } },
       orderBy: { updatedAt: 'desc' }, take: 20,
     })
-    const porSessao = new Map<string, { handoffId: string; name: string }>()
+    // 29/11: a pergunta diz de que projeto é. Sem escopo (o Geral), a web mostra nos outros fios só
+    // um aviso com o nome do projeto; responder continua sendo no fio do projeto dono.
+    const porSessao = new Map<string, { handoffId: string; name: string; projectId: string | null }>()
     for (const h of emCurso) {
       const efeito = this.efeitosDe(h.effects)[0]
       const sessionId = efeito?.actionKey === EFEITO_SESSAO ? efeito.payload?.sessionId : undefined
-      if (typeof sessionId === 'string') porSessao.set(sessionId, { handoffId: h.id, name: h.name })
+      if (typeof sessionId === 'string') {
+        porSessao.set(sessionId, { handoffId: h.id, name: h.name, projectId: h.sourceProjectId ?? null })
+      }
     }
     if (porSessao.size === 0) return []
     const sessoes = await this.prisma.agentSession.findMany({
@@ -712,7 +730,8 @@ export class HandoffService {
     let resultado: unknown = null
     let verificacao: VerificacaoDoEfeito
     try {
-      resultado = await this.execution.dispatch(acao, { ...carga, dryRun: true })
+      // A1.5: prazo próprio — a conferência roda na varredura, sem ninguém esperando.
+      resultado = await this.execution.dispatch(acao, { ...carga, dryRun: true }, undefined, PRAZO_DA_CONFERENCIA_MS)
       if (ehSessao) {
         // A entrega sai da MEDIÇÃO do postflight (ls-remote, gh pr view), nunca do resumo que
         // a sessão postou ao concluir — relato não é prova.

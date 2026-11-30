@@ -24,6 +24,14 @@ No Hub, chamar leitura sem `projectId` é **recusado** — use o do fio.
 | `rayzen_add_event` (`type: decision`) | registra uma decisão **tomada pela pessoa** |
 | `rayzen_update_planning` | backlog/próximos passos (teto de 10 itens no backlog) |
 
+**O plano do projeto mora no repositório (29/11/2026).** O bloco `rayzen:meta` e as tarefas do
+`docs/ESTADO-DO-PROJETO.md` (seção "Plano" do modelo) são a fonte da meta, dos critérios e dos
+próximos passos: o hook espelha a cada edição e no fim de sessão. Com o bloco presente, a fila se
+muda editando o arquivo; `rayzen_update_planning` e a síntese não mandam nos próximos passos. Todo
+projeto novo sai com a seção preenchida a partir da descoberta. **Repositório público:** o mesmo
+bloco vai em `.local/PLANO.md` (com `.local/` no `.gitignore`), para o planejamento interno não ir
+para o GitHub aberto; o ESTADO versionado, se tiver o bloco, manda sobre o local.
+
 O Hub **não** tem essas escritas — por decisão de segurança. Ele tem duas exceções, as duas de
 **proposta**:
 

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common'
+import { ConflictException, Injectable, Logger } from '@nestjs/common'
 import { PrismaService } from '../../prisma/prisma.service'
 
 /**
@@ -129,6 +129,12 @@ export class PendingReplyService {
   async responder(sessionId: string, reply: string, quem?: string): Promise<boolean> {
     const session = await this.prisma.agentSession.findUnique({ where: { id: sessionId } })
     if (!session || session.status !== 'waiting') return false
+    // A1.7: com a pessoa no controle, responder é RECUSADO, não guardado para depois — uma
+    // aprovação enfileirada soltaria a sessão no instante da devolução, sem ninguém ter visto o
+    // que a pessoa mudou no VS Code.
+    if (session.assumidaEm) {
+      throw new ConflictException(`a sessão está com ${session.assumidaPor ?? 'alguém'} no VS Code; devolva no Hub antes de responder`)
+    }
 
     const recusou = session.pendingRequiresApproval && recusaPublicacao(reply, session.pendingApprovalOptions)
     await this.prisma.agentSession.update({

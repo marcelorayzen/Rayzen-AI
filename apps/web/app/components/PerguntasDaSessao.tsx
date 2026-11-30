@@ -10,13 +10,20 @@ import { toast } from './toast'
  * Antes ela chegava só pelo Telegram e pelo `/work-panel` — e o Hub, que é o lugar único, não
  * sabia que havia alguém esperando.
  *
- * A lista vem do servidor (`/hub/handoffs/resumo`), presa aos envelopes deste projeto. A resposta
+ * A lista vem do servidor (`/hub/handoffs/resumo`), presa aos envelopes do projeto. A resposta
  * usa a mesma rota da web (`/agent/session/:id/answer`), que passa pelo mesmo `PendingReplyService`
  * do Telegram — uma regra só para o que conta como resposta válida.
+ *
+ * 29/11: com outro projeto aberto, a sessão parada ficava invisível (o Hub em `hub.example.com`
+ * abriu no Rayzen AI e a sessão era do rayzen-site). Agora a lista vem de todos os projetos: o
+ * cartão para responder aparece só no fio do projeto dono, e nos outros fios fica um aviso com o
+ * nome do projeto e o botão para abrir o fio dele.
  */
 type Pergunta = {
   sessionId: string
   handoffId: string
+  /** Projeto dono do envelope; ausente na API anterior a 29/11. */
+  projectId?: string | null
   name: string
   pergunta: string
   exigeAprovacao: boolean
@@ -29,22 +36,29 @@ type Pergunta = {
 const OPCOES_PADRAO = ['Aprovado, continue', 'Rejeitar e corrigir']
 const INTERVALO_MS = 20_000
 
-export function PerguntasDaSessao({ projectId }: { projectId: string | null }) {
-  const [perguntas, setPerguntas] = useState<Pergunta[]>([])
+export function PerguntasDaSessao({ projectId, projetos = [], onAbrirProjeto }: {
+  projectId: string | null
+  projetos?: ReadonlyArray<{ id: string; name: string }>
+  onAbrirProjeto?: (id: string) => void
+}) {
+  const [todas, setTodas] = useState<Pergunta[]>([])
   const [texto, setTexto] = useState<Record<string, string>>({})
   const [enviando, setEnviando] = useState<string | null>(null)
 
   const carregar = useCallback(async () => {
-    if (!projectId) { setPerguntas([]); return }
     try {
-      const r = await fetch(`${API_URL}/hub/handoffs/resumo?projectId=${projectId}`, { headers: authHeaders() })
+      const r = await fetch(`${API_URL}/hub/handoffs/resumo`, { headers: authHeaders() })
       if (!r.ok) return
       const corpo = await r.json() as { perguntas?: Pergunta[] }
-      setPerguntas(corpo.perguntas ?? [])
+      setTodas(corpo.perguntas ?? [])
     } catch {
       // Falha de rede não apaga uma pergunta já mostrada: some só quando o servidor disser que acabou.
     }
-  }, [projectId])
+  }, [])
+
+  const perguntas = projectId ? todas.filter((p) => p.projectId === projectId) : []
+  const emOutrosFios = todas.filter((p) => p.projectId && p.projectId !== projectId)
+  const nomeDo = (id: string) => projetos.find((x) => x.id === id)?.name ?? 'outro projeto'
 
   useEffect(() => {
     void carregar()
@@ -63,7 +77,7 @@ export function PerguntasDaSessao({ projectId }: { projectId: string | null }) {
       })
       if (!r.ok) throw new Error('Não foi possível enviar a resposta.')
       toast.success('Resposta enviada. A sessão continua.')
-      setPerguntas((lista) => lista.filter((x) => x.sessionId !== p.sessionId))
+      setTodas((lista) => lista.filter((x) => x.sessionId !== p.sessionId))
       setTexto((t) => ({ ...t, [p.sessionId]: '' }))
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Não foi possível enviar a resposta.')
@@ -72,10 +86,25 @@ export function PerguntasDaSessao({ projectId }: { projectId: string | null }) {
     }
   }
 
-  if (perguntas.length === 0) return null
+  if (perguntas.length === 0 && emOutrosFios.length === 0) return null
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-2 px-4 pb-2">
+      {emOutrosFios.map((p) => (
+        <div key={p.sessionId} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-800/50 bg-violet-950/20 px-3 py-2">
+          <p className="min-w-0 break-words text-xs text-violet-200">
+            {p.exigeAprovacao ? 'Sessão esperando sua aprovação' : 'Sessão com uma pergunta'} em <strong>{nomeDo(p.projectId!)}</strong> · {p.name}
+          </p>
+          {onAbrirProjeto && (
+            <button
+              onClick={() => onAbrirProjeto(p.projectId!)}
+              className="rounded-lg border border-violet-700 px-3 py-1 text-xs text-violet-100"
+            >
+              Abrir o fio
+            </button>
+          )}
+        </div>
+      ))}
       {perguntas.map((p) => {
         const opcoes = p.exigeAprovacao ? (p.opcoes?.length ? p.opcoes : OPCOES_PADRAO) : []
         const ocupado = enviando === p.sessionId

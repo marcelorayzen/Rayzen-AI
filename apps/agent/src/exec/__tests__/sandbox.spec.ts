@@ -4,7 +4,7 @@ import {
   ambienteDoDocker, argsDoDockerRun, executorDaSandbox, garantirPastaDoProjeto, lerResultadoDoClaude,
   linhaDeProgresso,
   linkDoVscode, modeloNaSandbox, nomeDoContainerDaSessao, pastaDaSessao, pastaDoProjetoNoHost, pararContainerDaSessao, prepararCloneNaSandbox,
-  regimeSandboxLigado, repositorioDoProjeto, criarRamoNaSandbox, refDeBaseValida, mudancaSoDeDocumentacao, arquivosAlteradosNaSandbox,
+  regimeSandboxLigado, repositorioDoProjeto, criarRamoNaSandbox, SAIDA_SEM_ACESSO_AO_REPO, mensagemSemAcessoAoRepo, refDeBaseValida, mudancaSoDeDocumentacao, arquivosAlteradosNaSandbox,
 } from '../sandbox'
 import type { Executor } from '../publicar-entrega'
 
@@ -280,6 +280,37 @@ describe('nomes que viram caminho ou argumento', () => {
     // Identidade decidida em 16/11: "Rayzen", e-mail noreply do dono.
     expect(args[1]).toContain('git config user.name Rayzen')
     expect(args[1]).toContain('$1@users.noreply.github.com')
+  })
+  it('o primeiro clone já leva a credencial do gh (repositório privado clonado do zero)', async () => {
+    // 28/11: o helper só era gravado DEPOIS do clone; o `rayzen-site` falhou com
+    // "could not read Username for 'https://github.com'".
+    const executar = jest.fn().mockResolvedValue({ stdout: '', stderr: '', code: 0, timedOut: false }) as unknown as jest.MockedFunction<Executor>
+    await prepararCloneNaSandbox(executar, 'marcelorayzen', 'rayzen-site', 's1')
+    const script = executar.mock.calls[0][1][1]
+    const linhaDoClone = script.split('\n').find((l: string) => l.includes(' clone '))
+    expect(linhaDoClone).toContain('-c "credential.helper=!gh auth git-credential" clone')
+    expect(script.indexOf('gh auth git-credential')).toBeLessThan(script.indexOf(' clone '))
+  })
+  it('A3.3: mede o acesso do token ANTES do primeiro clone, com os nomes como argumentos', async () => {
+    const executar = jest.fn().mockResolvedValue({ stdout: '', stderr: '', code: 0, timedOut: false }) as unknown as jest.MockedFunction<Executor>
+    await prepararCloneNaSandbox(executar, 'marcelorayzen', 'rayzen-site', 's1')
+    const script: string = executar.mock.calls[0][1][1]
+    const linhaDoAcesso = script.split('\n').find((l) => l.includes('gh api'))
+    expect(linhaDoAcesso).toBe(`[ -d "$3/.git" ] || gh api "repos/$1/$2" --silent >/dev/null 2>&1 || exit ${SAIDA_SEM_ACESSO_AO_REPO}`)
+    expect(script.indexOf('gh api')).toBeLessThan(script.indexOf(' clone '))
+  })
+  it('A3.3: token sem acesso vira o passo do Marcelo, não "could not read Username"', async () => {
+    const executar = jest.fn().mockResolvedValue({ stdout: '', stderr: '', code: SAIDA_SEM_ACESSO_AO_REPO, timedOut: false }) as unknown as Executor
+    const r = await prepararCloneNaSandbox(executar, 'marcelorayzen', 'rayzen-site', 's1')
+    expect(r).toEqual({ ok: false, erro: mensagemSemAcessoAoRepo('marcelorayzen', 'rayzen-site') })
+    if (r.ok) throw new Error('inesperado')
+    expect(r.erro).toContain('marcelorayzen/rayzen-site')
+    expect(r.erro).toContain('Fine-grained tokens')
+  })
+  it('outra falha do clone continua dizendo o erro do git', async () => {
+    const executar = jest.fn().mockResolvedValue({ stdout: '', stderr: 'fatal: algo', code: 128, timedOut: false }) as unknown as Executor
+    await expect(prepararCloneNaSandbox(executar, 'marcelorayzen', 'rayzen-site', 's1'))
+      .resolves.toEqual({ ok: false, erro: 'não consegui clonar marcelorayzen/rayzen-site na sandbox: fatal: algo' })
   })
   it('nome perigoso nem chega ao executor', async () => {
     const executar = jest.fn() as unknown as Executor

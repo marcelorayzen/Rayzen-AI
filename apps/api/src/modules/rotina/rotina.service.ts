@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client'
 import { PrismaService } from '../../prisma/prisma.service'
 import { PROJETO_GERAL_ID } from '../../common/escopo-geral.const'
 import {
-  EXECUCOES_GUARDADAS, type ResultadoDeExecucao, type StatusDaRotina,
+  EXECUCOES_GUARDADAS, FALHAS_SEGUIDAS_PARA_PAUSAR, falhasSeguidas, type ResultadoDeExecucao, type StatusDaRotina,
   validarGatilho, validarModelo,
 } from './rotina.const'
 
@@ -55,12 +55,36 @@ export class RotinaService {
   }
 
   async pausar(id: string) {
-    return this.transicionar(id, 'ativa', 'pausada')
+    return this.transicionar(id, 'ativa', 'pausada', { pausaMotivo: null })
   }
 
-  /** Retomar volta a disparar sozinho, então pede pessoa, como aprovar. */
-  async retomar(id: string) {
-    return this.transicionar(id, 'pausada', 'ativa')
+  /**
+   * Retomar volta a disparar sozinho, então pede pessoa, como aprovar. Marca `retomadaEm`: as
+   * falhas de antes ficam no histórico, mas não contam para a próxima pausa automática.
+   */
+  async retomar(id: string, agora = new Date()) {
+    return this.transicionar(id, 'pausada', 'ativa', { pausaMotivo: null, retomadaEm: agora })
+  }
+
+  /**
+   * A1.6 — depois de um disparo que falhou: se as últimas execuções desde a última retomada são
+   * `FALHAS_SEGUIDAS_PARA_PAUSAR` falhas seguidas, pausa com o motivo. Não lança quando a rotina já
+   * não está ativa (alguém pausou no meio): pausar é idempotente no efeito.
+   */
+  async pausarSeFalhouDemais(id: string): Promise<{ pausada: boolean; falhas: number; motivo?: string }> {
+    const rotina = await this.prisma.rotina.findUnique({ where: { id }, select: { status: true, retomadaEm: true } })
+    if (!rotina || rotina.status !== 'ativa') return { pausada: false, falhas: 0 }
+    const recentes = await this.prisma.rotinaExecucao.findMany({
+      where: { rotinaId: id, ...(rotina.retomadaEm ? { disparadaEm: { gt: rotina.retomadaEm } } : {}) },
+      orderBy: { disparadaEm: 'desc' },
+      take: EXECUCOES_GUARDADAS,
+      select: { resultado: true },
+    })
+    const falhas = falhasSeguidas(recentes.map((e) => e.resultado))
+    if (falhas < FALHAS_SEGUIDAS_PARA_PAUSAR) return { pausada: false, falhas }
+    const motivo = `pausada sozinha depois de ${falhas} falhas seguidas ao disparar`
+    const r = await this.prisma.rotina.updateMany({ where: { id, status: 'ativa' }, data: { status: 'pausada', pausaMotivo: motivo } })
+    return r.count > 0 ? { pausada: true, falhas, motivo } : { pausada: false, falhas }
   }
 
   /** Rotinas (de um projeto, ou todas) com as últimas execuções, mais recentes primeiro. */
@@ -110,7 +134,7 @@ export class RotinaService {
    * filtro), então dois cliques ou duas abas não aprovam duas vezes nem retomam o que foi pausado
    * no meio.
    */
-  private async transicionar(id: string, de: StatusDaRotina, para: StatusDaRotina, extra: { aprovadaPor?: string } = {}) {
+  private async transicionar(id: string, de: StatusDaRotina, para: StatusDaRotina, extra: { aprovadaPor?: string; pausaMotivo?: string | null; retomadaEm?: Date } = {}) {
     const r = await this.prisma.rotina.updateMany({ where: { id, status: de }, data: { status: para, ...extra } })
     if (r.count === 0) {
       const atual = await this.prisma.rotina.findUnique({ where: { id }, select: { status: true } })

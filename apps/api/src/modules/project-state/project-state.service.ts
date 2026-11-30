@@ -10,6 +10,7 @@ import { EventService } from '../event/event.service'
 import { CacheService } from '../cache/cache.service'
 import { MetricsService } from '../metrics/metrics.service'
 import { RayzenConfigService } from '../configuration/configuration.service'
+import { tokensDeEvidencia, tokensEmComum, MIN_TOKENS_EM_COMUM } from '../../common/tokens-de-evidencia.const'
 import {
   ECO_ESCRITA, ECO_LEITURA, TELEMETRIA_HOOK, TOKEN_ARQUIVO,
   ehTextoDerivadoDeEvento, textoLimpo, ehStageValido, STAGES_VALIDOS,
@@ -111,6 +112,35 @@ export interface PlanningNode {
   id: string
   title: string
   description?: string
+  /** Última vez que um evento citou o item (A1.3). Só blockers e nextSteps fora do plano. */
+  vistoEm?: string
+}
+
+/**
+ * A1.3 — blocker/próximo passo sem citação há mais que isto, com o projeto andando, sai.
+ *
+ * Medido em 25/11 sobre os 58 itens de todos os projetos contra 120 dias de eventos: 8 citados
+ * em até 3 dias, nenhum entre 4 e 14, 6 entre 15 e 120, e 44 (76%) nunca citados. O vão entre
+ * 4 e 14 separa os dois grupos; 7 é o meio dele (e é o `DIAS_ATE_ESTADO_VELHO` do contexto).
+ */
+export const DIAS_SEM_CITACAO = 7
+
+/**
+ * Eventos que não são ruído, na mesma janela, para o projeto contar como "andando". Projeto
+ * parado não perde nada: lá ninguém cita porque ninguém trabalha, e o estado provavelmente está
+ * certo — só é antigo, e isso o contexto já avisa.
+ */
+export const MIN_EVENTOS_DE_ATIVIDADE = 5
+
+/** Com meta ativa, os marcos são os critérios dela (A1.3): pendentes primeiro, no máximo 5. */
+export function marcosDaMeta(criterios: Array<{ text: string; done: boolean }>): Array<{ title: string; status: Milestone['status'] }> {
+  const validos = criterios.filter((c) => typeof c.text === 'string' && c.text.trim())
+  const pendentes = validos.filter((c) => !c.done)
+  const feitos = validos.filter((c) => c.done)
+  return [
+    ...pendentes.map((c, i) => ({ title: c.text.trim(), status: (i === 0 ? 'active' : 'pending') as Milestone['status'] })),
+    ...feitos.map((c) => ({ title: c.text.trim(), status: 'done' as Milestone['status'] })),
+  ].slice(0, 5)
 }
 
 export interface GraphLink {
@@ -310,7 +340,7 @@ export class ProjectStateService implements OnModuleInit {
     const isIncremental = Boolean(existing)
 
     // Coletar contexto: eventos recentes + artefatos de síntese + documentos gerados + meta ativa
-    const [events, artifacts, docs, activeGoal] = await Promise.all([
+    const [events, artifacts, docs, activeGoal, janelaDeAtividade] = await Promise.all([
       this.prisma.event.findMany({
         where: isIncremental ? { projectId, ts: { gt: existing!.updatedAt } } : { projectId },
         orderBy: { ts: 'desc' },
@@ -335,6 +365,12 @@ export class ProjectStateService implements OnModuleInit {
         // é o norte atual. Outros 6 pontos do código já usavam 'active'.
         where: { projectId, status: 'active' },
         orderBy: { createdAt: 'desc' },
+      }),
+      // A1.3: o projeto está andando? Só conta o que não é ruído (ver `aplicarValidade`).
+      this.prisma.event.findMany({
+        where: { projectId, ts: { gte: new Date(Date.now() - DIAS_SEM_CITACAO * 86_400_000) } },
+        orderBy: { ts: 'desc' },
+        take: 200,
       }),
     ])
 
@@ -600,13 +636,29 @@ REGRAS DE ATUALIZAÇÃO INCREMENTAL (importante — você está editando o ESTAD
     // mostra títulos), então sem isso todo refresh recunhava o id e quebrava quem
     // depende de id estável — ver titleKey(). Com `existing` nulo o parâmetro fica
     // undefined e o comportamento é o da criação, então uma chamada serve às duas.
-    const blockersFinais = this.normalizePlanningNodes(derived.blockers, 'blocker', existing?.blockers)
+    // A1.3 (b): só o que não é ruído cita e só o que não é ruído conta como andamento.
+    const naoRuido = (lista: typeof events) => lista.filter((e) => this.classificarEvento(e) !== 'ruido')
+    const citacoes = naoRuido(events).map((e) => tokensDeEvidencia(e.content))
+    const projetoAndando = naoRuido(janelaDeAtividade).length >= MIN_EVENTOS_DE_ATIVIDADE
+    const validade = (nodes: PlanningNode[], anteriores: unknown) =>
+      this.aplicarValidade(nodes, anteriores, citacoes, projetoAndando, new Date())
+
+    const blockersFinais = validade(this.normalizePlanningNodes(derived.blockers, 'blocker', existing?.blockers), existing?.blockers)
     const planoVigente = existing?.planSource as PlanoVigente | null | undefined
     const passosDoPlano = planoVigente?.status === 'ativa'
       ? this.normalizePlanningNodes(planoVigente.nextSteps, 'next', existing?.nextSteps)
       : null
-    const nextStepsFinais = passosDoPlano ?? this.normalizePlanningNodes(derived.nextSteps, 'next', existing?.nextSteps)
-    const milestonesFinais = this.normalizeMilestones(derived.milestones, existing?.milestones)
+    // Passo do plano não passa pela validade: o plano manda.
+    const nextStepsFinais = passosDoPlano
+      ?? validade(this.normalizePlanningNodes(derived.nextSteps, 'next', existing?.nextSteps), existing?.nextSteps)
+    // A1.3 (a): com meta ativa, os marcos são os critérios dela — não se pergunta ao modelo.
+    // Em 24/11 os 5 marcos do Rayzen AI eram cenários já feitos.
+    const criteriosDaMeta = (activeGoal?.successCriteria as Array<{ text: string; done: boolean }> | null) ?? []
+    const marcosDeMeta = marcosDaMeta(criteriosDaMeta)
+    const milestonesFinais = this.normalizeMilestones(
+      marcosDeMeta.length ? marcosDeMeta : derived.milestones,
+      existing?.milestones,
+    )
     const backlogFinal = this.normalizeBacklog(derived.backlog, existing?.backlog)
 
     // O que o LLM devolveu em `recentDecisions` é DESCARTADO — ver `decisoesRegistradas()`.
@@ -1084,6 +1136,23 @@ REGRAS DE ATUALIZAÇÃO INCREMENTAL (importante — você está editando o ESTAD
   }
 
   /** Id já gravado para cada título, para que o refresh não recunhe identidade. */
+  /** A1.10: id → `vistoEm` do estado anterior; datas inválidas ficam de fora. */
+  private vistosAnteriores(previous: unknown): Map<string, string> {
+    const porId = new Map<string, string>()
+    if (!Array.isArray(previous)) return porId
+    for (const item of previous) {
+      if (!item || typeof item !== 'object') continue
+      const raw = item as Record<string, unknown>
+      const visto = this.dataIso(raw.vistoEm)
+      if (typeof raw.id === 'string' && visto && !porId.has(raw.id.trim())) porId.set(raw.id.trim(), visto)
+    }
+    return porId
+  }
+
+  private dataIso(valor: unknown): string | undefined {
+    return typeof valor === 'string' && Number.isFinite(Date.parse(valor)) ? valor : undefined
+  }
+
   private idsAnteriores(previous: unknown): Map<string, string> {
     const idByTitle = new Map<string, string>()
     if (!Array.isArray(previous)) return idByTitle
@@ -1131,12 +1200,50 @@ REGRAS DE ATUALIZAÇÃO INCREMENTAL (importante — você está editando o ESTAD
     }
   }
 
+  /**
+   * A1.3 (b) — a regra incremental ("item sem evidência de mudança é copiado") nunca deixava
+   * nada sair: 76% dos itens medidos em 25/11 nunca tinham sido citados por evento nenhum.
+   *
+   * Citado por evento novo → `vistoEm` agora. Sem citação → mantém o `vistoEm` anterior; item
+   * novo ou legado (sem `vistoEm`) começa agora, para não derrubar tudo no deploy. Cai quando o
+   * `vistoEm` passa de `DIAS_SEM_CITACAO` **e** o projeto está andando.
+   */
+  private aplicarValidade(
+    nodes: PlanningNode[],
+    anteriores: unknown,
+    citacoes: Set<string>[],
+    projetoAndando: boolean,
+    agora: Date,
+  ): PlanningNode[] {
+    const vistoAntes = new Map<string, string>()
+    if (Array.isArray(anteriores)) {
+      for (const a of anteriores) {
+        if (a && typeof a === 'object' && typeof (a as PlanningNode).id === 'string' && typeof (a as PlanningNode).vistoEm === 'string') {
+          vistoAntes.set((a as PlanningNode).id, (a as PlanningNode).vistoEm as string)
+        }
+      }
+    }
+    const limite = agora.getTime() - DIAS_SEM_CITACAO * 86_400_000
+    return nodes
+      .map((n) => {
+        const alvo = tokensDeEvidencia(n.title)
+        const citado = citacoes.some((c) => tokensEmComum(c, alvo) >= MIN_TOKENS_EM_COMUM)
+        const vistoEm = citado ? agora.toISOString() : (vistoAntes.get(n.id) ?? agora.toISOString())
+        return { ...n, vistoEm }
+      })
+      .filter((n) => !projetoAndando || Date.parse(n.vistoEm) >= limite)
+  }
+
   private normalizePlanningNodes(value: unknown, prefix: 'blocker' | 'next', previous?: unknown): PlanningNode[] {
     if (!Array.isArray(value)) return []
 
     const idByTitle = this.idsAnteriores(previous)
     const usados = new Set<string>(idByTitle.values())
     const seenTitles = new Set<string>()
+    // A1.10: o `vistoEm` (A1.3) sobrevive à normalização. Com estado anterior, vem SÓ dele, pelo
+    // id: quem edita à mão (ou a limpeza do "Confirmar critério") não pode zerar nem inventar a
+    // data. Sem estado anterior (leitura do que está gravado), vem do próprio nó.
+    const vistoPorId = this.vistosAnteriores(previous)
     return value
       .map((item, index): PlanningNode | null => {
         const raw = typeof item === 'string'
@@ -1162,7 +1269,8 @@ REGRAS DE ATUALIZAÇÃO INCREMENTAL (importante — você está editando o ESTAD
           : idByTitle.get(key) ?? this.cunharId(prefix, title, index, usados)
         usados.add(id)
 
-        return { id, title, ...(description ? { description } : {}) }
+        const vistoEm = previous !== undefined ? vistoPorId.get(id) : this.dataIso(raw.vistoEm)
+        return { id, title, ...(description ? { description } : {}), ...(vistoEm ? { vistoEm } : {}) }
       })
       .filter((item): item is PlanningNode => Boolean(item))
   }

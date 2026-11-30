@@ -10,6 +10,7 @@ import { statSync } from 'fs'
 import { execSync } from 'child_process'
 import { randomUUID } from 'node:crypto'
 import { candidatosDeSlug } from '../repo-slug.mjs'
+import { comDicas } from './dicas-das-ferramentas.mjs'
 
 const __dir = dirname(fileURLToPath(import.meta.url))
 const CONFIG_PATH = join(__dir, '../hooks/hook.config.mjs')
@@ -187,6 +188,23 @@ async function apiV2(method, path, body) {
 
 const TOOLS = [
   {
+    // A7.2 (29/11): gêmea da de `rayzen-mcp-http.mjs` (ver o comentário de lá).
+    name: 'rayzen_portfolio',
+    description:
+      'VISÃO DE TODOS OS PROJETOS vivos numa chamada: meta, de onde vem a fila (`plano` = o arquivo do ' +
+      'repositório manda; `sintese` = resumo do modelo a partir dos eventos, é palpite; `vazia`), os três ' +
+      'primeiros próximos passos, última atividade, o que espera o Marcelo (perguntas, aprovações, ' +
+      'parados) e o custo da semana (sandbox em US$; sessões interativas em tokens, sem dólar). Use quando ' +
+      'perguntarem por todos os projetos ou produtos, ou "o que está esperando por mim". Ao responder, diga ' +
+      'quando a fila é síntese. Para um projeto só, use rayzen_get_state ou rayzen_project_overview.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        incluirPausados: { type: 'boolean', description: 'Inclui os projetos pausados (padrão: só os ativos)' },
+      },
+    },
+  },
+  {
     name: 'rayzen_list_projects',
     description:
       'Lista os projetos existentes no Rayzen (id, nome, repoSlug, status, description). ' +
@@ -295,6 +313,23 @@ const TOOLS = [
         query: { type: 'string', description: 'Texto da busca' },
         projectId: { type: 'string', description: 'ID do projeto (opcional — se omitido, usa o projeto padrão do ambiente e o resultado avisa em _warning)' },
         limit: { type: 'number', description: 'Número de resultados (padrão: 5)' },
+      },
+    },
+  },
+  {
+    name: 'rayzen_update_goal_criterion',
+    description:
+      'Marca um critério da meta ativa como feito (ou reaberto), com a evidência: commit, teste ou ensaio. ' +
+      'A evidência entra como evento de decisão. Se a meta vem do plano vigente, o plano manda: a tool NÃO marca no ' +
+      'Rayzen (a próxima sincronização desfaria), grava a evidência e responde com a linha "- [x] <id>" para marcar no arquivo do plano.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'criterionId', 'evidencia'],
+      properties: {
+        projectId:   { type: 'string', description: 'ID do projeto — obrigatório, nunca usa default (esta tool grava dado)' },
+        criterionId: { type: 'string', description: 'Id do critério na meta ativa (ex: x1) — veja rayzen_get_goal' },
+        done:        { type: 'boolean', description: 'true = feito (padrão); false = reabrir' },
+        evidencia:   { type: 'string', description: 'O que prova: hash do commit, teste que passou, ensaio feito' },
       },
     },
   },
@@ -582,7 +617,8 @@ const server = new Server(
   { capabilities: { tools: {} } },
 )
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
+// A4.4: cada ferramenta sai com as dicas de comportamento (`dicas-das-ferramentas.mjs`).
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: comDicas(TOOLS) }))
 
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const { name, arguments: args = {} } = req.params
@@ -596,6 +632,10 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         result = projects
         break
       }
+
+      case 'rayzen_portfolio':
+        result = await api('GET', '/carteira' + (args.incluirPausados ? '?pausados=1' : ''))
+        break
 
       case 'rayzen_create_project':
         result = await api('POST', '/projects', {
@@ -644,6 +684,15 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
           projectId: id,
           limit: args.limit ?? 5,
         }), usedDefault, id)
+        break
+      }
+
+      case 'rayzen_update_goal_criterion': {
+        const projectId = requireProjectId(args)
+        result = await api('POST', `/projects/${projectId}/graph/goal/criteria/${encodeURIComponent(args.criterionId)}/evidencia`, {
+          done:      args.done ?? true,
+          evidencia: args.evidencia,
+        })
         break
       }
 

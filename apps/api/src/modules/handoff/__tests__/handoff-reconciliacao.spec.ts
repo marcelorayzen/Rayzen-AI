@@ -1,5 +1,5 @@
 import { ConflictException } from '@nestjs/common'
-import { HandoffService } from '../handoff.service'
+import { HandoffService, PRAZO_DA_CONFERENCIA_MS } from '../handoff.service'
 import { verificarEfeito } from '../handoff-preflight'
 import { proximoEstadoDoHandoff } from '../handoff-sincronizacao'
 import { podeTransicionar, hashDoConteudo, ConteudoDoHandoff } from '../handoff.const'
@@ -113,6 +113,19 @@ function build(inicial: Record<string, unknown> = {}) {
 }
 
 describe('HandoffService.reconciliar', () => {
+  /**
+   * A1.5 — medido em 24/11: a prévia da conferência levou 29,5 s contra o teto de 30 s do
+   * `dispatch`. A conferência roda na varredura em segundo plano, então tem prazo próprio.
+   */
+  it('a conferência pede prazo próprio, maior que o teto de 30 s do dispatch', async () => {
+    const { service, execution } = build()
+    await service.reconciliar('h1')
+    const [, carga, , prazo] = execution.dispatch.mock.calls[0]
+    expect(carga).toMatchObject({ dryRun: true })
+    expect(prazo).toBe(PRAZO_DA_CONFERENCIA_MS)
+    expect(PRAZO_DA_CONFERENCIA_MS).toBeGreaterThanOrEqual(120_000)
+  })
+
   it('efeito confirmado fecha o envelope', async () => {
     const { service, prisma } = build()
     const r = await service.reconciliar('h1')

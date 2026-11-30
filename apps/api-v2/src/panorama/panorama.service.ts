@@ -181,10 +181,17 @@ export class PanoramaService implements OnModuleInit, OnModuleDestroy {
     // família exata do `TELEGRAM_API_TOKEN`, que não existia e deixou o chat livre em 401.
     const base = (process.env.V1_API_URL ?? 'http://api:3001').replace(/\/$/, '')
     const url  = `${base}/infra/health`
+    // Desde 29/11 o detalhe por serviço só vai para quem se identifica; sem token a V1 responde
+    // `{ ok, checkedAt }` e a sonda cairia em `statusRuim`. Mesmo token e mesmo fallback dos
+    // outros clientes da V1 (`v1-api.service.ts`, `invariants.service.ts`).
+    const token = process.env.V1_API_TOKEN ?? process.env.AGENT_TOKEN ?? ''
     try {
       const ctrl    = new AbortController()
       const timeout = setTimeout(() => ctrl.abort(), 4000)
-      const res     = await fetch(url, { signal: ctrl.signal })
+      const res     = await fetch(url, {
+        signal: ctrl.signal,
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      })
       clearTimeout(timeout)
 
       if (res.status >= 500) return { tipo: 'statusRuim', status: res.status }

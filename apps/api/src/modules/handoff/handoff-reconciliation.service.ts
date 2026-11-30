@@ -28,6 +28,7 @@ export class HandoffReconciliationService implements OnModuleInit, OnModuleDestr
   private readonly logger = new Logger(HandoffReconciliationService.name)
   private warmup: ReturnType<typeof setTimeout> | null = null
   private ciclo: ReturnType<typeof setInterval> | null = null
+  private varrendo = false
 
   constructor(private readonly handoffs: HandoffService) {}
 
@@ -53,9 +54,14 @@ export class HandoffReconciliationService implements OnModuleInit, OnModuleDestr
    * chegar trabalho" — a lição do QA Scientist, que batia `ok` todo dia sem produzir nada.
    */
   async varrer(): Promise<{ varridos: number; concluidos: number; incertos: number; semResposta: number }> {
+    const conta = { varridos: 0, concluidos: 0, incertos: 0, semResposta: 0 }
+    // A1.5: a conferência pode levar até `PRAZO_DA_CONFERENCIA_MS` (120 s) por envelope e o
+    // ciclo roda a cada 60 s — sem a trava, uma varredura começaria por cima da outra e
+    // conferiria o mesmo envelope duas vezes. A pulada não bate heartbeat: quem bate é a que roda.
+    if (this.varrendo) return conta
+    this.varrendo = true
     let ok = false
     let erro: string | undefined
-    const conta = { varridos: 0, concluidos: 0, incertos: 0, semResposta: 0 }
 
     try {
       const parados = await this.handoffs.emReconciliacao(FOLGA_ANTES_DE_VERIFICAR_MS)
@@ -83,6 +89,7 @@ export class HandoffReconciliationService implements OnModuleInit, OnModuleDestr
     } finally {
       // `finally` pelo motivo do catálogo: ciclo que lança antes de reportar fica idêntico a
       // ciclo que nunca subiu.
+      this.varrendo = false
       await baterNaV2('handoff-reconciliation', { ok, erro, detalhe: conta })
     }
   }

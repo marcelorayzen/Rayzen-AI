@@ -23,6 +23,7 @@ import { classificarResposta } from './resposta-aprovacao'
 import { branchDaSessao, previaDaSessao } from './previa-da-sessao'
 import { resolverExecutavelClaude } from '../exec/resolver-claude'
 import { resolverBaseDaSessao } from './base-da-sessao'
+import { trechoFinal } from './trecho-final'
 
 const API_URL = process.env.AGENT_API_URL ?? 'http://localhost:3101'
 const TOKEN = process.env.AGENT_TOKEN ?? ''
@@ -30,6 +31,12 @@ const MAX_ITERATIONS = 20
 // Intervalo entre envios de log ao vivo: agrupa chunks para não saturar a API
 const LOG_FLUSH_MS = 800
 const INTERVALO_VERIFICAR_PARADA_MS = 5000
+/**
+ * A1.7 — teto de quanto a sessão espera a pessoa devolver o controle. Um dia de trabalho: mais
+ * que isso é sessão esquecida, e ela para sem agir (o trabalho fica no ramo da sessão).
+ */
+export const PRAZO_DA_ASSUNCAO_MS = 8 * 60 * 60 * 1000
+const INTERVALO_DEVOLUCAO_MS = 5000
 
 type AnalysisType = 'question' | 'step_completed' | 'completion' | 'error' | 'noise'
 
@@ -209,7 +216,8 @@ function criarBufferDeLog(sessionId: string, postar: (path: string, body: unknow
   }
 }
 
-function analyzeOutput(text: string): { type: AnalysisType; content: string } {
+// A1.4: o corte é `trechoFinal` (em fronteira, com "… "), não `slice(-N)` — ver trecho-final.ts.
+export function analyzeOutput(text: string): { type: AnalysisType; content: string } {
   const clean = stripAnsi(text).trim()
   if (!clean) return { type: 'noise', content: '' }
 
@@ -217,9 +225,10 @@ function analyzeOutput(text: string): { type: AnalysisType; content: string } {
   const m = clean.match(MARKER)
   if (m) {
     const kind = m[1].toUpperCase()
-    const content = stripMarkers(clean).slice(-800)
+    const semMarcas = stripMarkers(clean)
+    const content = trechoFinal(semMarcas, 800)
     if (kind === 'DONE')      return { type: 'completion',     content }
-    if (kind === 'ERROR')     return { type: 'error',          content: content.slice(-400) }
+    if (kind === 'ERROR')     return { type: 'error',          content: trechoFinal(semMarcas, 400) }
     if (kind === 'QUESTION')  return { type: 'question',       content }
     if (kind === 'STEP_DONE') return { type: 'step_completed', content }
   }
@@ -229,20 +238,20 @@ function analyzeOutput(text: string): { type: AnalysisType; content: string } {
 
   const isQuestion = lastLine.endsWith('?')
     || /\b(qual|escolha|prefere|confirmar|posso|devo|quer|gostaria|como devo|o que você)\b/i.test(lastLine)
-  if (isQuestion) return { type: 'question', content: clean.slice(-800) }
+  if (isQuestion) return { type: 'question', content: trechoFinal(clean, 800) }
 
   const hasError = /\b(Error:|exception|falhou|failed|ENOENT|EACCES|cannot|undefined is not)\b/.test(clean)
     && !/test.*pass/i.test(clean)
 
   const isComplete = /(missão concluída|tudo pronto|implementação completa|missão completa)/i.test(clean)
     && !hasError
-  if (isComplete) return { type: 'completion', content: clean.slice(-800) }
+  if (isComplete) return { type: 'completion', content: trechoFinal(clean, 800) }
 
   const isStepDone = /(✅|concluí|finalizei|implementei|criei|adicionei|atualizei|ajustei|corrigi)/i.test(clean)
     && !hasError
-  if (isStepDone) return { type: 'step_completed', content: clean.slice(-800) }
+  if (isStepDone) return { type: 'step_completed', content: trechoFinal(clean, 800) }
 
-  if (hasError) return { type: 'error', content: clean.slice(-400) }
+  if (hasError) return { type: 'error', content: trechoFinal(clean, 400) }
 
   return { type: 'noise', content: '' }
 }
@@ -348,14 +357,57 @@ async function executarModeloComParada(
   }
 }
 
-async function pollReply(sessionId: string, timeoutMs = 30 * 60 * 1000): Promise<string | null> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const data = await apiGet(`/agent/session/${sessionId}/reply`) as { reply?: string | null }
+/**
+ * Espera a resposta da pessoa. A1.7: enquanto a sessão está assumida, o prazo não corre — a
+ * pessoa trabalhando no VS Code não é silêncio. Quando ela devolve, o prazo recomeça inteiro;
+ * o teto da assunção (`PRAZO_DA_ASSUNCAO_MS`) segura a sessão esquecida.
+ */
+export async function pollReply(
+  sessionId: string,
+  timeoutMs = 30 * 60 * 1000,
+  buscar: (path: string) => Promise<unknown> = apiGet,
+  intervaloMs = 3000,
+  agora: () => number = Date.now,
+): Promise<string | null> {
+  const inicio = agora()
+  let deadline = inicio + timeoutMs
+  while (agora() < deadline) {
+    const data = await buscar(`/agent/session/${sessionId}/reply`) as { reply?: string | null; assumida?: boolean }
     if (data.reply) return data.reply
-    await new Promise(r => setTimeout(r, 3000))
+    if (data.assumida) deadline = Math.min(agora() + timeoutMs, inicio + PRAZO_DA_ASSUNCAO_MS + timeoutMs)
+    await new Promise(r => setTimeout(r, intervaloMs))
   }
   return null
+}
+
+/**
+ * A1.7 — antes de cada etapa, espera a pessoa devolver a sessão que assumiu pelo VS Code. A
+ * etapa em curso quando ela assumiu termina (parar no meio deixaria a pasta pela metade); a
+ * seguinte não começa. `parada`: alguém pediu Parar durante a espera.
+ */
+export async function esperarDevolucao(
+  sessionId: string,
+  consultar: (sessionId: string) => Promise<{ status: string; assumida: boolean }>,
+  opcoes: { intervaloMs?: number; prazoMs?: number; aoEsperar?: () => void; agora?: () => number } = {},
+): Promise<'livre' | 'parada' | 'prazo'> {
+  const agora = opcoes.agora ?? Date.now
+  const limite = agora() + (opcoes.prazoMs ?? PRAZO_DA_ASSUNCAO_MS)
+  let avisou = false
+  for (;;) {
+    const { status, assumida } = await consultar(sessionId)
+    if (status === 'stopping') return 'parada'
+    if (!assumida) return 'livre'
+    if (!avisou) { opcoes.aoEsperar?.(); avisou = true }
+    if (agora() >= limite) return 'prazo'
+    await new Promise(r => setTimeout(r, opcoes.intervaloMs ?? INTERVALO_DEVOLUCAO_MS))
+  }
+}
+
+async function consultarAssuncaoDaSessao(sessionId: string): Promise<{ status: string; assumida: boolean }> {
+  const res = await fetch(`${API_URL}/agent/session/${sessionId}`, { headers: { Authorization: `Bearer ${TOKEN}` } })
+  if (!res.ok) throw new Error(`Consulta da sessão falhou (HTTP ${res.status})`)
+  const data = await res.json() as { status?: unknown; assumidaEm?: unknown }
+  return { status: typeof data.status === 'string' ? data.status : '', assumida: Boolean(data.assumidaEm) }
 }
 
 /**
@@ -637,6 +689,8 @@ export async function supervisedSession(payload: {
   intervaloParadaMs?: number
   postar?: (path: string, body: unknown) => Promise<unknown>
   aguardarResposta?: (sessionId: string, timeoutMs?: number) => Promise<string | null>
+  /** A1.7: espera a devolução antes de cada etapa (só na sandbox, onde existe o "Assumir"). */
+  aguardarDevolucao?: (sessionId: string) => Promise<'livre' | 'parada' | 'prazo'>
   publicar?: typeof publicarEntrega
   /**
    * S3 (16/11): executor da sandbox. `undefined` = decide pelo ambiente (`regimeSandboxLigado`);
@@ -666,6 +720,9 @@ export async function supervisedSession(payload: {
   const postar = dependencias.postar ?? apiPost
   const aguardarResposta = dependencias.aguardarResposta ?? pollReply
   const consultarStatus = dependencias.consultarStatus ?? consultarStatusDaSessao
+  const aguardarDevolucao = dependencias.aguardarDevolucao ?? ((id: string) => esperarDevolucao(id, consultarAssuncaoDaSessao, {
+    aoEsperar: () => { postar(`/agent/session/${id}/log`, { chunk: '\n[esperando a devolução para seguir]\n' }).catch(() => null) },
+  }))
   const pararContainer = dependencias.pararContainer ?? pararContainerDaSessao
   const intervaloParadaMs = dependencias.intervaloParadaMs ?? INTERVALO_VERIFICAR_PARADA_MS
 
@@ -818,6 +875,30 @@ export async function supervisedSession(payload: {
   while (iteration < MAX_ITERATIONS) {
     iteration++
     let output: string
+
+    // A1.7: com a pessoa no controle pelo VS Code, a etapa não começa. O "Assumir" só existe na
+    // sandbox (é lá que a pasta tem link), então só ali se pergunta.
+    if (sandbox) {
+      let espera: 'livre' | 'parada' | 'prazo'
+      try {
+        espera = await aguardarDevolucao(sessionId)
+      } catch (err) {
+        // Sem conseguir perguntar, a sessão NÃO segue: agir por cima de quem talvez esteja no
+        // controle é o erro que esta espera existe para evitar.
+        const msg = `não foi possível saber se a sessão está assumida: ${(err as Error).message}`.slice(0, 300)
+        await postar(`/agent/session/${sessionId}/error`, { message: msg })
+        return finalizar({ ok: false, sessionId, error: msg })
+      }
+      if (espera === 'parada') {
+        await postar(`/agent/session/${sessionId}/stopped`, {})
+        return finalizar({ ok: false, sessionId, status: 'stopped' })
+      }
+      if (espera === 'prazo') {
+        const msg = 'A sessão ficou assumida por mais de 8 h sem devolução e parou sem agir. O trabalho está no ramo da sessão.'
+        await postar(`/agent/session/${sessionId}/error`, { message: msg })
+        return finalizar({ ok: false, sessionId, motivo: 'assumida_sem_devolucao' })
+      }
+    }
 
     // Marca o início da etapa ANTES de a sessão poder commitar.
     const headDaEtapa = await headDe(cwd)

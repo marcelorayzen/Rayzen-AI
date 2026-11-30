@@ -36,6 +36,7 @@ import { EvidenceModule } from './modules/evidence/evidence.module'
 import { BlueprintModule } from './modules/blueprint/blueprint.module'
 import { CacheModule } from './modules/cache/cache.module'
 import { CostsModule } from './modules/costs/costs.module'
+import { CarteiraModule } from './modules/carteira/carteira.module'
 import { MetricsModule } from './modules/metrics/metrics.module'
 import { TelegramModule } from './modules/telegram/telegram.module'
 import { AgentSessionModule } from './modules/agent-session/agent-session.module'
@@ -79,6 +80,7 @@ import { ProjectFilesModule } from './modules/project-files/project-files.module
     BlueprintModule,
     CacheModule,
     CostsModule,
+    CarteiraModule,
     MetricsModule,
     TelegramModule,
     AgentSessionModule,

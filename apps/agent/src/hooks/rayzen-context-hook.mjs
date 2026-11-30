@@ -25,6 +25,7 @@ import { execSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { candidatosDeSlug } from '../repo-slug.mjs'
+import { avisoGrafoVelho } from './grafo-velho.mjs'
 
 const TIMING_FILE = join(tmpdir(), 'rayzen-ctx-timing.json')
 
@@ -257,7 +258,7 @@ async function resolveProjectId(cfg, cwd) {
  * O token NÃO entra aqui — só onde ele mora. Segredo em contexto injetado vira
  * segredo em transcript, em log e em qualquer lugar que o prompt for parar.
  */
-function formatarIdentidade(cfg, projectId, v2Base) {
+function formatarIdentidade(cfg, projectId, v2Base, cwd) {
   if (!projectId) return null
   const linhas = [
     '### Rayzen — identidade',
@@ -268,6 +269,8 @@ function formatarIdentidade(cfg, projectId, v2Base) {
   if (v2Base)       linhas.push(`api V2: ${v2Base}/v2`)
   const agent = avisoAgentParado()
   if (agent) linhas.push(agent)
+  const grafo = avisoGrafoVelho(cwd, Date.now())
+  if (grafo) linhas.push(grafo)
   return linhas.join('\n') + '\n\n'
 }
 
@@ -540,7 +543,7 @@ async function main() {
 
   // Identidade sai nos DOIS caminhos — cache-hit e busca fresca. Sair só num deles
   // faria a sessao saber o endereco de forma intermitente, que e pior que nao saber.
-  const identidade = formatarIdentidade(cfg, projectId, v2Base)
+  const identidade = formatarIdentidade(cfg, projectId, v2Base, extractCwd(raw))
 
   if (cached) {
     const [mission, goal] = await Promise.all([missionPromise, goalPromise])

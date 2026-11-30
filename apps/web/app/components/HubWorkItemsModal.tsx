@@ -158,7 +158,9 @@ type EmAndamento = {
   name: string
   status: string
   quando: string
-  sessao: { id: string; status: string | null; etapa: string | null; aguardandoResposta: boolean; vscodeUrl: string | null } | null
+  sessao: { id: string; status: string | null; etapa: string | null; aguardandoResposta: boolean; vscodeUrl: string | null
+    /** A1.7: quem está com o controle pelo VS Code. */
+    assumidaPor?: string | null; assumidaEm?: string | null } | null
 }
 
 const ROTULO_DO_ANDAMENTO: Record<string, string> = {
@@ -169,8 +171,11 @@ const ROTULO_DO_ANDAMENTO: Record<string, string> = {
  * G2.9 (24/11): o cartão do que está rodando. Antes o envelope sumia do "trabalhos" justo
  * enquanto trabalhava; o Parar e o log ao vivo só existiam no `/work-panel` antigo.
  */
-function CartaoEmAndamento({ item, parando, onParar }: { item: EmAndamento; parando: boolean; onParar: () => void }) {
+function CartaoEmAndamento({ item, parando, onParar, onAssumir, onDevolver }: {
+  item: EmAndamento; parando: boolean; onParar: () => void; onAssumir: () => void; onDevolver: () => void
+}) {
   const s = item.sessao
+  const assumida = Boolean(s?.assumidaPor)
   const podeParar = s?.status === 'active'
   return (
     <div className="rounded-xl border border-sky-900/60 bg-sky-950/20 p-3">
@@ -178,7 +183,8 @@ function CartaoEmAndamento({ item, parando, onParar }: { item: EmAndamento; para
       <p className="mt-0.5 text-[11px] text-zinc-500">
         {ROTULO_DO_ANDAMENTO[item.status] ?? item.status}
         {s?.status === 'stopping' ? ' · parando…' : ''}
-        {s?.aguardandoResposta ? ' · esperando você no fio' : ''}
+        {s?.aguardandoResposta && !assumida ? ' · esperando você no fio' : ''}
+        {assumida ? ` · com ${s?.assumidaPor} no VS Code${s?.assumidaEm ? ` desde ${new Date(s.assumidaEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}` : ''}
       </p>
       {s?.etapa && <p className="mt-1 break-words font-mono text-[11px] text-zinc-300">{s.etapa}</p>}
       {s && (podeParar || s.vscodeUrl) && (
@@ -188,14 +194,31 @@ function CartaoEmAndamento({ item, parando, onParar }: { item: EmAndamento; para
               {parando ? 'parando…' : 'Parar'}
             </button>
           )}
-          {s.vscodeUrl && (
-            <a href={s.vscodeUrl} className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200">
+          {/* A1.7: assumir é um ato registrado, não só um link — a sessão para de agir até a devolução. */}
+          {s.vscodeUrl && !assumida && (
+            <button disabled={parando} onClick={onAssumir} className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 disabled:opacity-40">
               Assumir no VS Code
-            </a>
+            </button>
+          )}
+          {s.vscodeUrl && assumida && (
+            <>
+              <a href={s.vscodeUrl} className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200">
+                Abrir no VS Code
+              </a>
+              <button disabled={parando} onClick={onDevolver} className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs text-white disabled:opacity-40">
+                Devolver à sessão
+              </button>
+            </>
           )}
         </div>
       )}
-      {s?.vscodeUrl && <p className="mt-2 text-[10px] text-zinc-500">O VS Code abre no PC, pela extensão Remote-SSH, na pasta desta sessão no servidor.</p>}
+      {s?.vscodeUrl && (
+        <p className="mt-2 text-[10px] text-zinc-500">
+          {assumida
+            ? 'A sessão não age enquanto estiver com você: a etapa em curso termina e a próxima espera. Responder pelo fio fica bloqueado até devolver.'
+            : 'O VS Code abre no PC, pela extensão Remote-SSH, na pasta desta sessão no servidor. Ao assumir, a sessão espera você devolver.'}
+        </p>
+      )}
     </div>
   )
 }
@@ -444,6 +467,40 @@ export function HubWorkItemsModal({ projectId, onClose }: { projectId: string | 
     }
   }
 
+  /** A1.7: registra quem assumiu ANTES de abrir o VS Code; se a API recusar, o link não abre. */
+  const assumir = async (item: EmAndamento) => {
+    if (!item.sessao?.vscodeUrl) return
+    setActing(item.id)
+    try {
+      const r = await fetch(`${API_URL}/agent/session/${item.sessao.id}/assumir`, { method: 'POST', headers: authHeaders() })
+      if (!r.ok) {
+        const corpo = await r.json().catch(() => null) as { message?: string } | null
+        throw new Error(corpo?.message ?? `HTTP ${r.status}`)
+      }
+      window.location.href = item.sessao.vscodeUrl
+      await carregarResumo(true)
+    } catch (e) {
+      toast.error(e instanceof Error ? `Não foi possível assumir: ${e.message}` : 'Não foi possível assumir.')
+    } finally {
+      setActing(null)
+    }
+  }
+
+  const devolver = async (item: EmAndamento) => {
+    if (!item.sessao) return
+    setActing(item.id)
+    try {
+      const r = await fetch(`${API_URL}/agent/session/${item.sessao.id}/devolver`, { method: 'POST', headers: authHeaders() })
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      toast.success('Sessão devolvida: a próxima etapa segue.')
+      await carregarResumo(true)
+    } catch (e) {
+      toast.error(e instanceof Error ? `Não foi possível devolver: ${e.message}` : 'Não foi possível devolver.')
+    } finally {
+      setActing(null)
+    }
+  }
+
   const link = async (item: Handoff) => {
     if (!confirm(`Vincular "${item.name}" a este fio? Isso não executa nem altera o handoff.`)) return
     setActing(item.id)
@@ -559,7 +616,7 @@ export function HubWorkItemsModal({ projectId, onClose }: { projectId: string | 
                 <h3 className="mb-2 text-xs font-medium text-sky-300">Em andamento ({resumo.emAndamento.length})</h3>
                 <div className="space-y-2">
                   {resumo.emAndamento.map((item) => (
-                    <CartaoEmAndamento key={item.id} item={item} parando={acting === item.id} onParar={() => void parar(item)} />
+                    <CartaoEmAndamento key={item.id} item={item} parando={acting === item.id} onParar={() => void parar(item)} onAssumir={() => void assumir(item)} onDevolver={() => void devolver(item)} />
                   ))}
                 </div>
               </section>

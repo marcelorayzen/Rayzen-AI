@@ -34,6 +34,29 @@ describe('HandoffReconciliationService', () => {
     expect(await ciclo.varrer()).toEqual({ varridos: 3, concluidos: 1, incertos: 1, semResposta: 1 })
   })
 
+  /**
+   * A1.5 — com a conferência podendo levar até 120 s por envelope e o ciclo a cada 60 s, uma
+   * varredura começaria por cima da outra e conferiria o mesmo envelope duas vezes.
+   */
+  it('não começa uma varredura enquanto a anterior ainda roda', async () => {
+    let soltar: (v: unknown) => void = () => undefined
+    const reconciliar = jest.fn().mockImplementation(() => new Promise((r) => { soltar = r }))
+    const ciclo = cicloCom({ emReconciliacao: jest.fn().mockResolvedValue([{ id: 'a' }]), reconciliar })
+
+    const primeira = ciclo.varrer()
+    await new Promise((r) => setImmediate(r))
+    const segunda = await ciclo.varrer()
+
+    expect(segunda).toEqual({ varridos: 0, concluidos: 0, incertos: 0, semResposta: 0 })
+    expect(reconciliar).toHaveBeenCalledTimes(1)
+    soltar({ status: 'completed' })
+    expect(await primeira).toMatchObject({ concluidos: 1 })
+
+    // Terminada a primeira, a próxima volta a rodar.
+    reconciliar.mockResolvedValueOnce({ status: 'completed' })
+    expect(await ciclo.varrer()).toMatchObject({ varridos: 1 })
+  })
+
   /** Um envelope que falha não pode parar a varredura dos outros. */
   it('erro num envelope não interrompe os demais', async () => {
     const ciclo = cicloCom({

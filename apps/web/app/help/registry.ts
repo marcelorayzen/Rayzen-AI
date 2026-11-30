@@ -158,7 +158,7 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
     summary: 'Preferências da plataforma e chaves de integração.',
     notes: [
       { title: 'Tokens vivem em vários lugares', body: 'O AGENT_TOKEN existe em cópias: .env do servidor, arquivos locais do agent e o secret do GitHub. Rotacionar num lugar só quebra os outros em silêncio.' },
-      { title: 'Diagnóstico', body: 'GET /infra/health mostra postgres, redis, litellm, api-v2, MCP, validade do JWT e último contato do agent desktop.' },
+      { title: 'Diagnóstico', body: 'GET /infra/health: sem login devolve só se a api está de pé; com o login da web ou o token de serviço, mostra postgres, redis, litellm, api-v2, MCP, validade do JWT e último contato do agent desktop.' },
     ],
   },
 }

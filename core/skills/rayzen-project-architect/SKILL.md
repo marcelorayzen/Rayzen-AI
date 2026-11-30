@@ -100,7 +100,7 @@ Gere o conteúdo a partir da descoberta, usando os modelos em `modelos/`. Nomes 
 | `AGENTS.md` — contrato de trabalho do repositório | `modelos/AGENTS.md` | todos |
 | `CLAUDE.md` — aponta para o AGENTS.md + o específico do Claude | `modelos/CLAUDE.md` | todos |
 | `CLAUDE.local.md` e `.local/` — fora do git | `modelos/CLAUDE.local.modelo.md` | todos |
-| `docs/ESTADO-DO-PROJETO.md` | `modelos/ESTADO-DO-PROJETO.md` | todos |
+| `docs/ESTADO-DO-PROJETO.md` — com a seção "Plano" (bloco `rayzen:meta` e tarefas), que o Rayzen espelha | `modelos/ESTADO-DO-PROJETO.md` | todos |
 | `PRODUCT.md` — brief, problema e escopo num lugar só | `modelos/PRODUCT.md` | Padrão+ |
 | `docs/ARQUITETURA.md` | `modelos/ARQUITETURA.md` | Padrão+ |
 | `docs/BACKLOG.md` | `modelos/BACKLOG.md` | Padrão+ |

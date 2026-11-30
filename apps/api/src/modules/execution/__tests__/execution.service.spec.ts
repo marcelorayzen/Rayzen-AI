@@ -165,6 +165,35 @@ describe('ExecutionService', () => {
       expect((err as Error).message).toContain('Timeout aguardando o PC Agent executar a tarefa')
       jest.useRealTimers()
     })
+
+    /**
+     * A1.5 — a conferência pós-execução levou 29,5 s contra o teto de 30 s (24/11). Ela roda numa
+     * varredura em segundo plano, sem ninguém esperando, e pode ter prazo próprio; o padrão de 30 s
+     * continua para quem tem uma pessoa do outro lado.
+     */
+    it('aceita prazo próprio: com 120 s, ainda espera depois dos 30 s e entrega o resultado', async () => {
+      jest.useFakeTimers()
+      let chamadas = 0
+      mockQueue.getJobs.mockImplementation(() => {
+        chamadas++
+        // "Termina" aos ~45 s (90 voltas de 500 ms).
+        return Promise.resolve(chamadas >= 90 ? [{ id: 'job-1', data: { status: 'done', result: { ok: true } } }] : [])
+      })
+
+      const r = service.waitForResult('job-1', 120_000).catch((e: Error) => e)
+      await jest.advanceTimersByTimeAsync(46_000)
+      expect(await r).toEqual({ ok: true })
+      jest.useRealTimers()
+    })
+
+    it('o prazo próprio também tem fim', async () => {
+      jest.useFakeTimers()
+      mockQueue.getJobs.mockResolvedValue([])
+      const r = service.waitForResult('job-1', 60_000).catch((e: Error) => e)
+      await jest.advanceTimersByTimeAsync(61_000)
+      expect(String(await r)).toContain('Timeout aguardando o PC Agent')
+      jest.useRealTimers()
+    })
   })
 })
 

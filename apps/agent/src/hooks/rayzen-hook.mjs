@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url'
 import { join, dirname, extname } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { candidatosDeSlug, nomeDoRepositorio } from '../repo-slug.mjs'
-import { sincronizarPlanoVigente } from './sincronizar-plano.mjs'
+import { sincronizarPlanoEditado } from './sincronizar-plano.mjs'
+import { deveEncerrar, ultimoEncerramento, marcarEncerramento, dispararEncerramento, resumoDeTeste, registrarTeste } from './encerrar-sessao.mjs'
 import { tmpdir } from 'node:os'
 
 const INDEXABLE_EXTENSIONS = new Set([
@@ -369,10 +370,11 @@ async function main() {
   }
   payload.projectId = projectId
 
+  // O plano editado é do repositório onde o arquivo está, não do projeto da sessão (30/11).
   const filePath = payload.tool_input?.file_path ?? payload.tool_input?.path
-  await sincronizarPlanoVigente({
+  await sincronizarPlanoEditado({
     filePath,
-    projectId,
+    resolverProjeto: (raiz) => resolveProjectId(cfg, raiz),
     apiUrl: cfg.apiUrl,
     apiToken: cfg.apiToken,
   }).catch(() => null)
@@ -403,8 +405,34 @@ async function main() {
     if (desc) payload.tool_input = { ...payload.tool_input, _useDescription: true }
   }
 
-  // Stop event: persiste o último turn do assistente no Brain para memória cross-sessão
+  // A1.0b — fim de sessão: grafo, plano e checkpoint sem ninguém precisar lembrar.
+  // `SessionEnd` no Claude Code; no Codex, o `Stop` (repassado pela ponte) com intervalo mínimo.
   const hookEvent = payload.hook_event_name ?? ''
+  const agora = Date.now()
+  const sessionId = payload.session_id ?? 'sem-sessao'
+  if (deveEncerrar({ evento: hookEvent, cliente: payload.rayzenClient, ultimoEm: ultimoEncerramento(sessionId), agora })) {
+    marcarEncerramento(sessionId, agora)
+    dispararEncerramento({
+      repoRoot, projectId, sessionId,
+      cliente: payload.rayzenClient ?? 'claude-code',
+      apiUrl: cfg.apiUrl, apiToken: cfg.apiToken,
+      // A7.5: os tokens da sessão saem do transcript (o Codex não manda; fica sem tokens).
+      transcriptPath: payload.transcript_path,
+    })
+  }
+  // O SessionEnd em si não é atividade: o processo destacado registra o `session_end` com os passos.
+  if (hookEvent === 'SessionEnd') process.exit(0)
+
+  // A1.0c — teste rodado na sessão vira evidência no `session_end`. O rótulo é o `description`
+  // (o sinal do contrato); o comando não é guardado.
+  if ((tool === 'Bash' || tool === 'PowerShell') && hookEvent === 'PostToolUse') {
+    const resposta = payload.tool_response
+    const saida = typeof resposta === 'string' ? resposta : `${resposta?.stdout ?? ''}\n${resposta?.stderr ?? ''}`
+    const resumo = resumoDeTeste(saida)
+    if (resumo) registrarTeste(sessionId, { descricao: payload.tool_input?.description, resumo })
+  }
+
+  // Stop event: persiste o último turn do assistente no Brain para memória cross-sessão
   if (hookEvent === 'Stop' && projectId) {
     const transcript = Array.isArray(payload.transcript) ? payload.transcript : []
     const lastAssistant = [...transcript].reverse().find((m) => m.role === 'assistant')

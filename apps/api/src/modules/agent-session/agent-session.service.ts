@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common'
 import { PrismaService } from '../../prisma/prisma.service'
 import { CANAL_DE_AVISO, linkDoFio, type CanalDeAviso } from './canal-de-aviso'
 import { ExecutionService } from '../execution/execution.service'
@@ -189,8 +189,46 @@ export class AgentSessionService {
     await this.pendingReply.responder(id, reply, quem)
   }
 
-  async pollReply(id: string): Promise<{ reply: string | null }> {
+  /**
+   * A1.7 — a pessoa assume a sessão (o "Assumir no VS Code" do Hub). A etapa em curso termina; a
+   * seguinte espera a devolução, e responder à sessão é recusado enquanto isso. Só sessão viva
+   * (`active` ou `waiting`) pode ser assumida, e só por uma pessoa de cada vez.
+   */
+  async assumir(id: string, quem: string) {
+    const r = await this.prisma.agentSession.updateMany({
+      where: { id, status: { in: ['active', 'waiting'] }, assumidaEm: null },
+      data: { assumidaPor: quem, assumidaEm: new Date() },
+    })
+    if (r.count === 0) {
+      const atual = await this.prisma.agentSession.findUnique({ where: { id }, select: { status: true, assumidaPor: true } })
+      if (!atual) throw new NotFoundException(`AgentSession ${id} not found`)
+      // Assumir de novo o que já é seu é o mesmo clique duas vezes: não é conflito.
+      if (atual.assumidaPor && atual.assumidaPor !== quem) throw new ConflictException(`a sessão já está com ${atual.assumidaPor}`)
+      if (!atual.assumidaPor) throw new ConflictException(`a sessão está ${atual.status}; só sessão em andamento pode ser assumida`)
+    } else {
+      await this.appendLog(id, `\n[assumida por ${quem} — a próxima etapa espera a devolução]\n`)
+    }
+    return this.get(id)
+  }
+
+  /** A1.7 — devolve o controle; a etapa seguinte volta a rodar. Devolver o que está livre não faz nada. */
+  async devolver(id: string) {
+    const r = await this.prisma.agentSession.updateMany({
+      where: { id, assumidaEm: { not: null } },
+      data: { assumidaPor: null, assumidaEm: null },
+    })
+    if (r.count > 0) await this.appendLog(id, '\n[devolvida — a sessão volta a agir]\n')
+    return this.get(id)
+  }
+
+  /**
+   * `assumida` vai junto para o agent não contar o tempo com a pessoa como silêncio: sem isto, a
+   * espera de 30 min pela resposta venceria enquanto a pessoa trabalha no VS Code, e a sessão
+   * pararia como "sem resposta".
+   */
+  async pollReply(id: string): Promise<{ reply: string | null; assumida?: boolean }> {
     const session = await this.prisma.agentSession.findUnique({ where: { id } })
+    if (session?.assumidaEm) return { reply: null, assumida: true }
     if (!session?.pendingReply) return { reply: null }
 
     await this.prisma.agentSession.update({

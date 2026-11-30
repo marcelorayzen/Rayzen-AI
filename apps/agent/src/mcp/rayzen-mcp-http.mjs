@@ -19,7 +19,9 @@
  *   MCP_PROJECT_ID       — projectId padrão só para tools de LEITURA quando o cliente não informa
  *   GITHUB_WEBHOOK_SECRET — HMAC secret do webhook GitHub (POST /webhook/github-build)
  *   WEBHOOK_DEPLOY_HOST   — host SSH para build remoto (default: rayzen@192.0.2.10)
- *   WEBHOOK_DEPLOY_KEY    — chave privada SSH dedicada e restrita por forced-command
+ *   WEBHOOK_DEPLOY_KEY    — CAMINHO do arquivo da chave privada SSH (dedicada e restrita por
+ *                           forced-command), nunca a chave: é ele que vai no `ssh -i`, e a chave
+ *                           fica no arquivo, fora da lista de processos
  *   MCP_READONLY_TOKEN    — token de leitura COMPARTILHADO, sem identidade — mantido por
  *                           compatibilidade (ver Fase 8 do plano de execução tipada)
  *   MCP_TOKEN_<NOME>      — token de leitura POR CONSUMIDOR (ex.: MCP_TOKEN_HERMES): mesmo
@@ -46,6 +48,7 @@ import { recusaPorFaltaDeProjeto } from './projeto-padrao.mjs'
 import { montarPromptDaSessao } from './proposta-de-sessao.mjs'
 import { decidirDeploy } from './webhook-deploy.mjs'
 import { extrairEventoDeRotina } from './webhook-rotinas.mjs'
+import { comDicas } from './dicas-das-ferramentas.mjs'
 
 const { principalForToken, bindSession, getAuthorizedSession } = sessionBinding
 
@@ -73,6 +76,9 @@ function verifyGithubSignature(rawBody, signatureHeader, segredo = GITHUB_WEBHOO
   return timingSafeEqual(expectedBuf, actualBuf)
 }
 
+// A4.4 (30/11): o índice M8ven leu `WEBHOOK_DEPLOY_KEY` no argumento e contou "segredo passado a
+// subprocesso". É o caminho do arquivo da chave (`/run/secrets/webhook_deploy_key`, no compose);
+// a chave em si não passa pelo argumento. Falso positivo, mantido de propósito.
 function triggerRemoteBuild() {
   execFile(
     'ssh',
@@ -423,6 +429,25 @@ function withWarning(result, usedDefault, id) {
 
 const TOOLS = [
   {
+    // A7.2 (29/11): o Marcelo constrói na pasta de cada projeto e gerencia todos por aqui. Antes,
+    // "como estão os produtos" exigia uma chamada por projeto, e a resposta misturava plano com
+    // palpite da síntese sem dizer qual era qual.
+    name: 'rayzen_portfolio',
+    description:
+      'VISÃO DE TODOS OS PROJETOS vivos numa chamada: meta, de onde vem a fila (`plano` = o arquivo do ' +
+      'repositório manda; `sintese` = resumo do modelo a partir dos eventos, é palpite; `vazia`), os três ' +
+      'primeiros próximos passos, última atividade, o que espera o Marcelo (perguntas, aprovações, ' +
+      'parados) e o custo da semana (sandbox em US$; sessões interativas em tokens, sem dólar). Use quando ' +
+      'perguntarem por todos os projetos ou produtos, ou "o que está esperando por mim". Ao responder, diga ' +
+      'quando a fila é síntese. Para um projeto só, use rayzen_get_state ou rayzen_project_overview.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        incluirPausados: { type: 'boolean', description: 'Inclui os projetos pausados (padrão: só os ativos)' },
+      },
+    },
+  },
+  {
     name: 'rayzen_list_projects',
     description:
       'Lista os projetos existentes no Rayzen (id, nome, repoSlug, status, description). Use ANTES de importar um blueprint ou registrar algo ' +
@@ -539,6 +564,23 @@ const TOOLS = [
         query: { type: 'string' },
         projectId: { type: 'string', description: 'ID do projeto (opcional — se omitido, usa o projeto padrão do ambiente e o resultado avisa em _warning)' },
         limit: { type: 'number', description: 'Número de resultados (padrão: 5)' },
+      },
+    },
+  },
+  {
+    name: 'rayzen_update_goal_criterion',
+    description:
+      'Marca um critério da meta ativa como feito (ou reaberto), com a evidência: commit, teste ou ensaio. ' +
+      'A evidência entra como evento de decisão. Se a meta vem do plano vigente, o plano manda: a tool NÃO marca no ' +
+      'Rayzen (a próxima sincronização desfaria), grava a evidência e responde com a linha "- [x] <id>" para marcar no arquivo do plano.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'criterionId', 'evidencia'],
+      properties: {
+        projectId:   { type: 'string', description: 'ID do projeto — obrigatório, nunca usa default (esta tool grava dado)' },
+        criterionId: { type: 'string', description: 'Id do critério na meta ativa (ex: x1) — veja rayzen_get_goal' },
+        done:        { type: 'boolean', description: 'true = feito (padrão); false = reabrir' },
+        evidencia:   { type: 'string', description: 'O que prova: hash do commit, teste que passou, ensaio feito' },
       },
     },
   },
@@ -1002,6 +1044,8 @@ const FERRAMENTAS_DE_LEITURA = new Set([
   'rayzen_get_autonomy',
   'rayzen_list_projects',
   'rayzen_list_specialists',
+  // A7.2 (29/11): todos os projetos numa ida, só GET. Global como o rayzen_list_projects.
+  'rayzen_portfolio',
   // Item 3: leitura do checkout do projeto — só GET, segredo recusado no agent.
   'rayzen_list_files',
   'rayzen_read_file',
@@ -1064,11 +1108,12 @@ function createMcpServer(escopo = ESCOPO_TOTAL, consumidor = null) {
 
   // Filtrar na LISTAGEM é o que faz o cliente nem saber que existe escrita — ele não
   // tenta, não erra, não pergunta. É a metade cooperativa da fronteira.
+  // A4.4: cada ferramenta sai com as dicas de comportamento (`dicas-das-ferramentas.mjs`).
   srv.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: ehSomenteLeitura(escopo) ? TOOLS.filter((t) => FERRAMENTAS_DE_LEITURA.has(t.name))
+    tools: comDicas(ehSomenteLeitura(escopo) ? TOOLS.filter((t) => FERRAMENTAS_DE_LEITURA.has(t.name))
       : ehProposta(escopo) ? TOOLS.filter((t) => FERRAMENTAS_DE_LEITURA.has(t.name) || FERRAMENTAS_DE_PROPOSTA.has(t.name))
       : ehAssistente(escopo) ? TOOLS.filter((t) => ferramentasDoEscopo(escopo).has(t.name))
-      : TOOLS,
+      : TOOLS),
   }))
 
   srv.setRequestHandler(CallToolRequestSchema, async (req) => {
@@ -1110,6 +1155,10 @@ function createMcpServer(escopo = ESCOPO_TOTAL, consumidor = null) {
           result = await api('GET', '/projects' + (args.repoSlug ? `?repoSlug=${encodeURIComponent(args.repoSlug)}` : ''))
           break
         }
+
+        case 'rayzen_portfolio':
+          result = await api('GET', '/carteira' + (args.incluirPausados ? '?pausados=1' : ''))
+          break
 
         case 'rayzen_create_project':
           result = await api('POST', '/projects', {
@@ -1180,6 +1229,15 @@ function createMcpServer(escopo = ESCOPO_TOTAL, consumidor = null) {
             projectId: id,
             limit: args.limit ?? 5,
           }), usedDefault, id)
+          break
+        }
+
+        case 'rayzen_update_goal_criterion': {
+          const projectId = requireProjectId(args)
+          result = await api('POST', `/projects/${projectId}/graph/goal/criteria/${encodeURIComponent(args.criterionId)}/evidencia`, {
+            done:      args.done ?? true,
+            evidencia: args.evidencia,
+          })
           break
         }
 

@@ -1,7 +1,8 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { PrismaService } from '../../prisma/prisma.service'
 import { garantirProjeto } from '../../common/garantir-projeto'
+import { tokensDeEvidencia, MIN_TOKENS_EM_COMUM } from '../../common/tokens-de-evidencia.const'
 import { ProjectStateService, ProjectStateData, proximoPassoDoPlano } from '../project-state/project-state.service'
 import { HealthScoreService } from '../health/health.service'
 import { EventService } from '../event/event.service'
@@ -307,6 +308,29 @@ export class GraphService {
     })
   }
 
+  /**
+   * A1.9 — o plano vigente manda nos critérios da meta ativa (A1.2, decisão de 25/11). A
+   * sincronização (todo fim de sessão, desde a A1.0b) reescreve os critérios pela rota da meta e
+   * desfaria em silêncio um clique na web. As rotas que a WEB usa para mexer em critérios
+   * recusam com 409 e dizem a linha a marcar; a sincronização não passa por aqui.
+   */
+  async recusarSeOPlanoManda(projectId: string, goalId: string, criteriaId?: string, done?: boolean): Promise<void> {
+    const goal = await this.prisma.projectGoal.findFirst({ where: { id: goalId, projectId }, select: { status: true, successCriteria: true } })
+    if (!goal) throw new NotFoundException(`Meta ${goalId} não existe neste projeto`)
+    if (goal.status !== 'active') return
+    const estado = await this.stateService.get(projectId).catch(() => null)
+    const plano = (estado as { planSource?: { source?: string; status?: string } | null } | null)?.planSource
+    if (plano?.status !== 'ativa') return
+    const arquivo = plano.source ?? 'o plano vigente'
+    const alvo = criteriaId
+      ? ((goal.successCriteria as unknown as SuccessCriteria[] | null) ?? []).find((c) => c.id === criteriaId)
+      : undefined
+    const onde = alvo
+      ? `marque "- [${done ? 'x' : ' '}] ${alvo.id}" lá`
+      : 'edite os critérios lá'
+    throw new ConflictException(`Os critérios desta meta vêm de ${arquivo}, que manda neles: ${onde}. A sincronização leva ao Rayzen.`)
+  }
+
   async updateCriteria(goalId: string, criteria: SuccessCriteria[]) {
     return this.prisma.projectGoal.update({
       where: { id: goalId },
@@ -370,7 +394,7 @@ export class GraphService {
     })
   }
 
-  async toggleCriteria(goalId: string, criteriaId: string, done: boolean) {
+  async toggleCriteria(goalId: string, criteriaId: string, done: boolean, evidencia?: string) {
     const goal = await this.prisma.projectGoal.findUniqueOrThrow({ where: { id: goalId } })
     const criteria = (goal.successCriteria as unknown as SuccessCriteria[]).map(c =>
       c.id === criteriaId ? { ...c, done } : c,
@@ -393,9 +417,10 @@ export class GraphService {
         source:    'manual',
         type:      'note',
         intent:    'decision',
-        content:   done
+        content:   (done
           ? `Critério de sucesso concluído: ${target.text}`
-          : `Critério de sucesso revertido para pendente: ${target.text}`,
+          : `Critério de sucesso revertido para pendente: ${target.text}`)
+          + (evidencia ? ` — evidência: ${evidencia}` : ''),
       }).catch((e) => this.logger.warn(`Falha ao registrar evento de toggleCriteria: ${e}`))
     }
 
@@ -415,6 +440,61 @@ export class GraphService {
     }
 
     return updated
+  }
+
+  /**
+   * A1.2 — marcar critério da meta ativa com evidência (`rayzen_update_goal_criterion`).
+   *
+   * **O plano manda** (decisão do Marcelo, 25/11). Na meta que vem do plano vigente, cada
+   * sincronização sobrescreve os critérios com os `[ ]`/`[x]` do arquivo, e desde a A1.0b isso
+   * acontece em todo fim de sessão: marcar aqui seria desfeito no mesmo dia, em silêncio. Com
+   * plano vigente, a evidência é gravada como decisão e a resposta diz onde marcar; sem plano,
+   * marca direto, com a evidência no mesmo evento de decisão.
+   *
+   * Critério inexistente é 404 com os ids válidos: o `toggleCriteria` ignora id errado calado.
+   */
+  async concluirCriterio(projectId: string, criteriaId: string, done: boolean, evidencia: string) {
+    const prova = evidencia?.trim()
+    if (!prova) throw new BadRequestException('evidencia é obrigatória: um commit, um teste ou um ensaio')
+
+    const goal = await this.prisma.projectGoal.findFirst({ where: { projectId, status: 'active' } })
+    if (!goal) throw new NotFoundException(`Projeto ${projectId} sem meta ativa`)
+    const criterios = (goal.successCriteria as unknown as SuccessCriteria[] | null) ?? []
+    const alvo = criterios.find((c) => c.id === criteriaId)
+    if (!alvo) {
+      const validos = criterios.map((c) => c.id).join(', ') || '(nenhum)'
+      throw new NotFoundException(`Critério "${criteriaId}" não existe na meta ativa. Ids válidos: ${validos}`)
+    }
+
+    const estado = await this.stateService.get(projectId).catch(() => null)
+    const plano = (estado as { planSource?: { source?: string; status?: string } | null } | null)?.planSource
+    if (plano?.status === 'ativa') {
+      const arquivo = plano.source ?? 'o plano vigente'
+      await this.events.create({
+        projectId,
+        source:  'manual',
+        type:    'note',
+        intent:  'decision',
+        content: `Evidência do critério ${alvo.id} (${alvo.text}), ${done ? 'feito' : 'reaberto'}: ${prova}`
+          + ` — a marca vale quando entrar no plano (${arquivo})`,
+      })
+      const linha = `- [${done ? 'x' : ' '}] ${alvo.id}`
+      return {
+        marcado: false,
+        motivo: 'plano_vigente',
+        criterio: { id: alvo.id, text: alvo.text, done: Boolean(alvo.done) },
+        instrucao: `A meta vem de ${arquivo}, que manda nos critérios. Marque "${linha}" lá; `
+          + 'a sincronização leva ao Rayzen. A evidência já foi registrada.',
+      }
+    }
+
+    const atualizado = await this.toggleCriteria(goal.id, criteriaId, done, prova)
+    const gravado = ((atualizado.successCriteria as unknown as SuccessCriteria[] | null) ?? [])
+      .find((c) => c.id === criteriaId)
+    return {
+      marcado: true,
+      criterio: { id: alvo.id, text: alvo.text, done: Boolean(gravado?.done ?? done) },
+    }
   }
 
   /**
@@ -900,37 +980,10 @@ Se não houver evidência suficiente, retorne {"proposals":[]}.`
     }
   }
 
-  // Palavras que aparecem em qualquer par de textos em pt-BR/en — se contassem como
-  // evidência compartilhada, o gate de grounding viraria carimbo.
-  private static readonly GROUNDING_STOPWORDS = new Set([
-    'para', 'como', 'mais', 'pelo', 'pela', 'esse', 'essa', 'isso', 'este', 'esta',
-    'quando', 'onde', 'porque', 'sobre', 'entre', 'ainda', 'depois', 'antes', 'todo',
-    'toda', 'todos', 'todas', 'sendo', 'foram', 'estao', 'apenas', 'tambem', 'nao',
-    'from', 'that', 'this', 'with', 'have', 'been', 'were', 'what', 'when', 'then',
-    // Vocabulário estrutural do próprio domínio: aparece no texto de quase todo
-    // critério E em quase todo evento, então só produz coincidência. "project"
-    // sozinho já aprovou um falso positivo ("6 módulos congelados", que contém
-    // project-memory, casando com "Bash: Invalidate project state cache").
-    'criterio', 'criterios', 'projeto', 'project', 'sessao', 'evento', 'eventos',
-    'bloco', 'blocos', 'item', 'itens', 'task', 'tasks',
-  ])
-
-  /** Tokens em comum exigidos entre critério e evento citado para aceitar a proposta. */
-  private static readonly MIN_SHARED_TOKENS = 2
-
-  /**
-   * Reduz um texto ao conjunto de tokens que podem sustentar evidência: sem acento,
-   * sem pontuação, sem palavra curta, sem palavra vazia.
-   */
+  // Palavras vazias, mínimo de tokens e tokenização moram em `tokens-de-evidencia.const.ts`,
+  // compartilhadas com a validade do planejamento do ProjectState (A1.3).
   private groundingTokens(text: string): Set<string> {
-    return new Set(
-      text
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .split(/[^a-z0-9]+/)
-        .filter(t => t.length >= 4 && !GraphService.GROUNDING_STOPWORDS.has(t)),
-    )
+    return tokensDeEvidencia(text)
   }
 
   /**
@@ -987,7 +1040,7 @@ Se não houver evidência suficiente, retorne {"proposals":[]}.`
       // Invalidate project state cache" virou prova de "6 módulos congelados"
       // (o único elo era "project", de "project-memory"). Dois tokens já exigem
       // que o evento fale mesmo do assunto.
-      if (shared.length < GraphService.MIN_SHARED_TOKENS) {
+      if (shared.length < MIN_TOKENS_EM_COMUM) {
         this.logger.warn(
           `Proposta descartada para "${criteria.id}": evidência fraca demais ` +
           `(${shared.length} token(s) em comum: ${shared.join(', ') || 'nenhum'})`,

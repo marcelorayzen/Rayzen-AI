@@ -94,21 +94,38 @@ export class GraphController {
 
   @Patch('goal/:goalId/criteria')
   @ApiOperation({ summary: 'Substituir array completo de critérios da meta' })
-  updateCriteria(
+  async updateCriteria(
+    @Param('id') id: string,
     @Param('goalId') goalId: string,
     @Body() body: { criteria: Array<{ id: string; text: string; done: boolean }> },
   ) {
+    // A1.9: com plano vigente, o plano manda — editar aqui seria desfeito na sincronização.
+    await this.graph.recusarSeOPlanoManda(id, goalId)
     return this.graph.updateCriteria(goalId, body.criteria)
   }
 
   @Patch('goal/:goalId/criteria/:criteriaId')
   @ApiOperation({ summary: 'Marcar critério de sucesso como done ou undone' })
-  toggleCriteria(
+  async toggleCriteria(
+    @Param('id') id: string,
     @Param('goalId') goalId: string,
     @Param('criteriaId') criteriaId: string,
     @Body() body: { done: boolean },
   ) {
+    // A1.9: o checkbox da web numa meta que vem do plano diz a linha a marcar, em vez de aceitar
+    // um clique que a próxima sincronização desfaz.
+    await this.graph.recusarSeOPlanoManda(id, goalId, criteriaId, body.done)
     return this.graph.toggleCriteria(goalId, criteriaId, body.done)
+  }
+
+  @Post('goal/criteria/:criteriaId/evidencia')
+  @ApiOperation({ summary: 'Marcar critério da meta ativa com evidência (A1.2) — com plano vigente, o plano manda' })
+  concluirCriterio(
+    @Param('id') id: string,
+    @Param('criteriaId') criteriaId: string,
+    @Body() body: { done?: boolean; evidencia: string },
+  ) {
+    return this.graph.concluirCriterio(id, criteriaId, body.done ?? true, body.evidencia)
   }
 
   @Patch('goal/:goalId/kpi')

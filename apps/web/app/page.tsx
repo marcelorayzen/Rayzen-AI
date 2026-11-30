@@ -558,7 +558,7 @@ export default function Home() {
   useEffect(() => {
     const check = async () => {
       try {
-        const res = await fetch(`${API_URL}/infra/health`)
+        const res = await fetch(`${API_URL}/infra/health`, { headers: authHeaders() })
         if (res.ok) {
           const data = await res.json() as { services?: { agent_desktop?: { ok: boolean } } }
           setAgentOnline(data.services?.agent_desktop?.ok ?? null)
@@ -1294,7 +1294,7 @@ export default function Home() {
       />
 
       {/* S1d: pergunta de sessão de código esperando resposta, no próprio fio */}
-      <PerguntasDaSessao projectId={activeProjectId ?? null} />
+      <PerguntasDaSessao projectId={activeProjectId ?? null} projetos={projects} onAbrirProjeto={setActiveProjectId} />
 
       {/* HC4: o que o Hub propôs (envelope, rotina) aparece aqui, com aprovar no próprio fio */}
       {ANEXOS_NO_HUB && <PendentesNoFio projectId={activeProjectId ?? null} />}

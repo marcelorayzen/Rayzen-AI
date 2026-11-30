@@ -83,3 +83,27 @@ export function validarModelo(bruto: unknown): ModeloDaRotina {
 
   return { titulo, objetivo, restricoes, criterioDePronto, ...(detalhes ? { detalhes } : {}), aprovacao }
 }
+
+/**
+ * A1.6 (padrão do OpenBot) — falhas seguidas que pausam a rotina sozinha. Três: uma é acaso, duas
+ * podem ser o mesmo apagão, a terceira já é a rotina insistindo num erro que não vai sumir sozinho,
+ * e cada uma manda um aviso. Retomar é ato humano (como aprovar) e recomeça a contagem.
+ */
+export const FALHAS_SEGUIDAS_PARA_PAUSAR = 3
+
+/** Resultados que não dizem nada sobre a rotina funcionar: nem quebram nem somam à sequência. */
+const NEUTROS: readonly ResultadoDeExecucao[] = ['ignorado_duplicado', 'limite', 'proposta_aberta']
+
+/**
+ * Quantas falhas seguidas há no topo do histórico (mais recente primeiro). Só `proposto` quebra a
+ * sequência; duplicado, limite e proposta aberta são pulados — uma reentrega do GitHub entre duas
+ * falhas não pode zerar a conta.
+ */
+export function falhasSeguidas(resultados: readonly string[]): number {
+  let n = 0
+  for (const r of resultados) {
+    if (r === 'falhou') n++
+    else if (!NEUTROS.includes(r as ResultadoDeExecucao)) break
+  }
+  return n
+}

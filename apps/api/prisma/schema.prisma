@@ -473,6 +473,10 @@ model AgentSession {
   /// G2.9 (24/11): link do VS Code Remote para a pasta da sessão na sandbox, mandado pelo agent
   /// quando a pasta fica pronta. O Hub mostra no cartão "em andamento".
   vscodeUrl       String?  @map("vscode_url")
+  /// A1.7 (25/11): quem assumiu a sessão pelo VS Code, e desde quando. Enquanto preenchido, a etapa
+  /// seguinte espera a devolução e a resposta à sessão é recusada (409), não enfileirada.
+  assumidaPor     String?  @map("assumida_por")
+  assumidaEm      DateTime? @map("assumida_em")
   testVerification Json?   @map("test_verification")
   /// 21/11: "Não publicar" no portão do diff, registrado pela API no momento da resposta (nunca
   /// pelo relato da sessão). O postflight usa isto para fechar o envelope sem deixar incerteza.
@@ -692,6 +696,10 @@ model Rotina {
   criadaPor       String    @map("criada_por")
   aprovadaPor     String?   @map("aprovada_por")
   ultimoDisparoEm DateTime? @map("ultimo_disparo_em")
+  /// A1.6 — por que está pausada (nulo na pausa manual). A pausa automática escreve aqui.
+  pausaMotivo     String?   @map("pausa_motivo")
+  /// A1.6 — a contagem de falhas seguidas recomeça daqui: retomar não pode re-pausar na primeira falha.
+  retomadaEm      DateTime? @map("retomada_em")
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
   execucoes       RotinaExecucao[]
